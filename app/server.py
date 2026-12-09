@@ -38,8 +38,8 @@ from common import (  # noqa: E402
 )
 from evaluate import add as add_test_invoice, score, truth_dir  # noqa: E402
 from export import (  # noqa: E402
-    available_sources, export_table, find_layout, layouts_path, load_layouts, make_selection, preview, save_layouts,
-    to_csv, to_xlsx, validate_layout,
+    available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
+    read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
 )
 from expenses import EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
 from marks import marks_for  # noqa: E402
@@ -379,6 +379,12 @@ class Handler(BaseHTTPRequestHandler):
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind, "rows": len(table["rows"]),
                                                      "invoices": table["invoices"]})
             return None
+        if path == "/api/exports/layout-file":
+            layout = find_layout(slug, self.query_value("layout") or "")
+            data = json.dumps(layout_file(layout), ensure_ascii=False, indent=2).encode("utf-8")
+            self.send_bytes(data, "application/json; charset=utf-8", f"{slugify(layout['name'])}-layout.json")
+            log(slug, "staff", "export layout downloaded", {"layout": layout["id"]})
+            return None
         if path == "/api/history":
             limit = int((query.get("limit") or ["200"])[0])
             return self.send_json(read_history(slug, max(1, min(limit, 1000))))
@@ -415,6 +421,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/exports/rows":
             layout = validate_layout(body.get("layout"))
             return self.send_json(preview(export_table(slug, layout, body.get("selection") or {})))
+        if path == "/api/exports/import":
+            return self.send_json(read_layout_file(body.get("file"), load_layouts(slug), load_config(slug)))
         if path == "/api/export/setup.xlsx":
             report = build_setup(slug)
             return self.send_json({"report": report, "url": file_url(report, slug, download=True)})

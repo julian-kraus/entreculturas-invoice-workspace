@@ -20,6 +20,7 @@ from common import (
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
 from expenses import effective_fields
+from export import default_layout, load_layouts, validate_layouts
 
 
 def project_summary(slug: str) -> dict:
@@ -80,6 +81,7 @@ def _publish_project(name: str, setup: dict) -> str:
         for key in ("invoice_types", "fields", "rules", "learnings"):
             save_json(staging / f"{key}.json", setup[key])
         save_json(staging / "project.json", setup["project"] | {"name": name})
+        save_json(staging / "exports.json", setup["exports"])
         try:
             staging.rename(target)
         except OSError as error:
@@ -120,6 +122,7 @@ def create(name: str, copy_from: str | None, notes: str = "") -> str:
             {"id": f"INVOICE_{key}", "type_id": "INVOICE", "name": key, "label": label,
              "kind": kind, "hint": "", "required": False} for key, label, kind in starter_fields
         ]
+    config["exports"] = load_layouts(copy_from) if copy_from else [default_layout()]
     config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": "", "reporting_currency": "EUR",
                          "exchange_rate": "", "notes": notes}
     config["learnings"] = []
@@ -132,11 +135,11 @@ SETUP_FORMAT = "invoice-workspace-setup/1"
 
 
 def export_setup(slug: str) -> dict:
-    """Everything a colleague needs to work the same way, without invoices or results."""
+    """Everything a colleague needs to work the same way, without invoices or results, including export layouts."""
     config = load_config(slug)
     return {"format": SETUP_FORMAT, "exported_at": now_iso(), "project": {"notes": ""} | config["project"],
             "invoice_types": config["invoice_types"], "fields": config["fields"], "rules": config["rules"],
-            "learnings": config["learnings"]}
+            "learnings": config["learnings"], "exports": load_layouts(slug)}
 
 
 def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
@@ -154,6 +157,10 @@ def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
         if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
             raise WorkspaceError(f"Every entry in '{key}' needs its own id.")
         config[key] = rows
+    try:
+        config["exports"] = validate_layouts(setup["exports"]) if "exports" in setup else [default_layout()]
+    except WorkspaceError as error:
+        raise WorkspaceError("The setup file has an invalid 'exports' part.") from error
     slug = _publish_project(name, config)
     log(slug, "staff", "project created from a setup file", {"exported_at": setup.get("exported_at"),
         "rules": len(setup.get("rules", [])), "types": len(setup.get("invoice_types", [])),

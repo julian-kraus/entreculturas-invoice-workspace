@@ -44,6 +44,7 @@ export async function loadExports() {
   state.exportTypes = config.invoice_types;
   state.invoices = invoices;
   state.exportDraft = clone(data.layouts);
+  state.exportUnsaved = new Set();
   state.exportDirty = false;
   const saved = localStorage.getItem(storageKey());
   selectLayout(state.exportDraft.some(l => l.id === saved) ? saved : state.exportDraft[0]?.id ?? null);
@@ -51,7 +52,7 @@ export async function loadExports() {
 
 function selectLayout(id) {
   state.exportLayout = id;
-  if (id && !state.exportUnsaved?.has(id)) localStorage.setItem(storageKey(), id);
+  if (id && !state.exportUnsaved.has(id)) localStorage.setItem(storageKey(), id);
   renderExport();
 }
 
@@ -81,7 +82,7 @@ function picker() {
     const fresh = base ? { ...clone(base), name } : { name, locale: "es", sort: ["budget_line", "invoice_date"], columns: [] };
     fresh.id = layoutId(name);
     state.exportDraft.push(fresh);
-    state.exportUnsaved = (state.exportUnsaved || new Set()).add(fresh.id);
+    state.exportUnsaved.add(fresh.id);
     state.exportLayout = fresh.id;
     markDirty(true);
     document.getElementById("export-layout-name")?.focus();
@@ -93,11 +94,37 @@ function picker() {
     markDirty(true);
     document.getElementById("export-layout-select")?.focus();
   };
+  const file = el("input", { type: "file", accept: ".json", hidden: true, onchange: () => importLayout(file) });
+  const saved = layout && !state.exportUnsaved.has(layout.id);
   return el("div", { class: "toolbar" },
     state.exportDraft.length ? el("label", { class: "inline" }, "Layout", select) : el("p", { class: "muted", text: "No layouts yet." }),
     button("New layout", () => add(null)),
     layout ? button("Duplicate", () => add(layout)) : null,
-    layout ? button("Delete", remove) : null);
+    layout ? button("Delete", remove) : null,
+    saved ? el("button", { type: "button", class: "ghost", "data-needs-save": "1", disabled: state.exportDirty,
+      onclick: () => download(`/api/exports/layout-file?${new URLSearchParams({ layout: layout.id })}`).catch(error => notify(error.message, true)) },
+    "Download layout") : null,
+    button("Import layout", () => file.click()), file);
+}
+
+// A layout file from a colleague or another project: added to the draft, saved with Save changes.
+async function importLayout(input) {
+  const chosen = input.files[0];
+  input.value = "";
+  if (!chosen) return;
+  try {
+    let file;
+    try { file = JSON.parse(await chosen.text()); } catch { throw new Error("This file is not an export layout from the invoice workspace."); }
+    const { layout, unavailable } = await api("POST", "/api/exports/import", { file });
+    if (state.exportDraft.some(l => l.id === layout.id)) layout.id = layoutId(layout.name);
+    state.exportDraft.push(layout);
+    state.exportUnsaved.add(layout.id);
+    state.exportLayout = layout.id;
+    markDirty(true);
+    const missing = unavailable.length ? ` Not available in this project, so they stay empty: ${unavailable.map(h => h || "a column without heading").join(", ")}.` : "";
+    notify(`Imported “${layout.name}”. Save changes to keep it.${missing}`, Boolean(unavailable.length));
+    document.getElementById("export-layout-name")?.focus();
+  } catch (error) { notify(error.message, true); }
 }
 
 // ---------- layout options and columns ----------
