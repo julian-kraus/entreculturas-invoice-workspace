@@ -13,7 +13,7 @@ Work from the repository root.
 2. Run `./.tools/uv run tools/guidelines.py list`. If there are no files but the project information is filled in, continue with the project information alone. If both are empty, ask the person to add the guidelines or the project information on the workspace page under Project setup.
 3. Read each guideline: `./.tools/uv run tools/guidelines.py text "<file>"` (add `--pages 10-20` for long documents). If it says the PDF is a scan, tell the person you cannot read scanned guidelines yet.
 4. Find requirements that can be checked on an invoice or its supporting documents: required stamps, signatures, information that must appear, dates, limits, payment proof.
-5. Read the project information as well. Requirements found there become rules like the others, with `source` set to `Project information` and a `reason` that quotes the sentence they come from. If it gives the project period and no confirmed `date_in_period` rule exists, propose one on the invoice date field.
+5. Read the project information as well. Requirements found there become rules like the others, with `source` set to `Project information` and a `reason` that quotes the sentence they come from. If it gives the project period and no confirmed or proposed `date_in_period` rule exists, propose one on the invoice date field.
 6. For each requirement, draft a rule in the format shown in `./.tools/uv run tools/rules.py` (run it without arguments to see it):
    - Prefer `visual` for anything you judge by looking at the document, and `required`, `range`, `enum`, `regex` or `date_in_period` when a field value decides it.
    - Write `description` as one plain sentence a reviewer understands, in the language of the guidelines.
