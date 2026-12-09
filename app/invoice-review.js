@@ -297,8 +297,9 @@ function computedText(line) {
     if (!line.paid_in_reporting_currency && !setup.exchange_rate) return "Not available: set the exchange rate in Project setup.";
     return "Not available: this invoice has no amount.";
   }
-  const split = d.funder_amount === null ? "Funder and others: not split" : `Funder ${d.funder_amount} € · Others ${d.other_amount} €`;
-  return `Total ${d.total_eur} € · Charged ${d.imputed_eur} € · ${split}`;
+  const cur = setup.reporting_currency || "EUR";
+  const split = d.funder_amount === null ? "Funder and others: not split" : `Funder ${d.funder_amount} ${cur} · Others ${d.other_amount} ${cur}`;
+  return `Total ${d.total_eur} ${cur} · Charged ${d.imputed_eur} ${cur} · ${split}`;
 }
 
 function expenseView(result) {

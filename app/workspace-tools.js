@@ -68,7 +68,7 @@ export async function loadTests() {
 }
 
 // ---------- history ----------
-const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "main currency" };
+const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "local currency", reporting_currency: "reporting currency", exchange_rate: "exchange rate" };
 
 const projectEntry = (entry) => entry.action.startsWith("project ") ||
   (entry.action.startsWith("proposal ") && entry.detail?.what === "Project details");

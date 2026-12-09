@@ -409,7 +409,7 @@ def find_layout(slug: str, layout_id) -> dict:
     check_id(layout_id, "layout id")
     layout = next((layout for layout in load_layouts(slug) if layout["id"] == layout_id), None)
     if layout is None:
-        raise WorkspaceError("This export layout no longer exists. Reload the page.")
+        raise WorkspaceError("This export layout no longer exists in this project.")
     return layout
 
 

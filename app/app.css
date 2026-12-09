@@ -115,9 +115,10 @@ table.fields tr.corrected td { background: #eef5f8; }
 .subtabs button.active { background: var(--ink); color: var(--accent-ink); border-color: var(--ink); }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .cards { display: grid; gap: 10px; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 8px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .card.rejected { opacity: 0.6; }
-.card label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
+.field-with-hint { display: grid; gap: 3px; align-content: start; }
+.card label { display: grid; align-content: start; gap: 3px; font-size: 0.82rem; color: var(--muted); }
 .card input, .card textarea, .card select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); font-size: 0.93rem; }
 .card textarea { min-height: 60px; resize: vertical; }
 .card .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }

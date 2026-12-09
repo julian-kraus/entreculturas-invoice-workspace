@@ -88,7 +88,8 @@ function picker() {
     document.getElementById("export-layout-name")?.focus();
   };
   const remove = async () => {
-    if (!(await askConfirm(`Delete the layout “${layout.name}”? It stays in the history.`, "Delete layout"))) return;
+    const saved = !state.exportUnsaved.has(layout.id);
+    if (!(await askConfirm(`Delete the layout “${layout.name}”?${saved ? " It stays in the history." : ""}`, "Delete layout"))) return;
     state.exportDraft = state.exportDraft.filter(l => l !== layout);
     state.exportLayout = state.exportDraft[0]?.id ?? null;
     markDirty(true);
