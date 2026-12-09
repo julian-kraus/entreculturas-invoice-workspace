@@ -263,6 +263,5 @@ legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
 .column-source .source { font-weight: 600; }
 #panel-export > .card, #panel-export > fieldset { margin-bottom: 12px; }
 #panel-export .radio { display: flex; gap: 6px; align-items: center; }
-#panel-export caption { text-align: left; padding: 6px 8px; color: var(--muted); font-size: 0.85rem; }
 #panel-export td { white-space: nowrap; }
 @media (max-width: 760px) { .export-column { grid-template-columns: minmax(0, 1fr); } }

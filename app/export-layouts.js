@@ -75,7 +75,10 @@ function options(list, value) {
 // ---------- layout picker ----------
 function picker() {
   const layout = current();
-  const select = el("select", { id: "export-layout-select", onchange: () => selectLayout(select.value) },
+  const select = el("select", { id: "export-layout-select", onchange: () => {
+    selectLayout(select.value);
+    document.getElementById("export-layout-select")?.focus();
+  } },
     state.exportDraft.map(l => el("option", { value: l.id, text: l.name, selected: l.id === state.exportLayout })));
   const add = (base) => {
     const name = uniqueName(base ? `${base.name} (copy)` : "New layout");
@@ -233,11 +236,15 @@ function selectionQuery() {
   return query;
 }
 
+function focusMode(mode) {
+  document.querySelector(`#panel-export input[name="export-mode"][value="${mode}"]`)?.focus();
+}
+
 function selectionBox() {
   const s = state.exportSelection;
   const radio = (mode, text) => el("label", { class: "radio" },
-    el("input", { type: "radio", name: "export-mode", checked: s.mode === mode,
-      onchange: () => { s.mode = mode; renderExport(); } }), text);
+    el("input", { type: "radio", name: "export-mode", value: mode, checked: s.mode === mode,
+      onchange: () => { s.mode = mode; renderExport(); focusMode(mode); } }), text);
   const type = el("select", { onchange: () => { s.type = type.value; schedulePreview(); } },
     el("option", { value: "", text: "All types" }),
     state.exportTypes.map(t => el("option", { value: t.id, text: t.name, selected: t.id === s.type })));
@@ -253,38 +260,59 @@ function selectionBox() {
     s.mode === "ids" ? el("div", {},
       picked.length ? el("ul", { class: "small" }, picked.map(id => el("li", { text: names.get(id) })))
         : el("p", { class: "small muted", text: "Tick invoices in the invoice list and choose Export selected." }),
-      picked.length ? button("Clear selection", () => { state.exportPick.clear(); renderExport(); }) : null) : null,
+      picked.length ? button("Clear selection", () => { state.exportPick.clear(); renderExport(); focusMode("ids"); }) : null) : null,
     el("p", { class: "small muted", text: "Only invoices with a confirmed review are exported." }));
 }
 
 // ---------- preview and actions ----------
+// Copy only what the current draft and selection give: forget the old preview until the new one arrives.
+function setCopyEnabled(enabled) {
+  for (const action of document.querySelectorAll("[data-needs-preview]")) action.disabled = !enabled;
+}
+
 function schedulePreview() {
+  state.exportPreview = null;
+  previewRequest++;
+  setCopyEnabled(false);
   clearTimeout(previewTimer);
   previewTimer = setTimeout(() => loadPreview().catch(error => notify(error.message, true)), 300);
 }
 
 async function loadPreview() {
   const box = document.getElementById("export-preview");
+  const status = document.getElementById("export-preview-status");
   const layout = current();
-  if (!box || !layout) return;
+  if (!box || !status || !layout) return;
   const request = ++previewRequest;
+  if (!layout.columns.length) {
+    box.replaceChildren();
+    status.className = "small muted";
+    status.textContent = "Add a column to see the preview.";
+    return;
+  }
   let data;
   try {
     data = await api("POST", "/api/exports/rows", { layout, selection: selectionBody() });
   } catch (error) {
-    if (request === previewRequest) { state.exportPreview = null; box.replaceChildren(el("p", { class: "warning-text", text: error.message })); }
+    if (request === previewRequest) {
+      box.replaceChildren();
+      status.className = "small warning-text";
+      status.textContent = error.message;
+    }
     return;
   }
   if (request !== previewRequest || state.tab !== "export") return;
   state.exportPreview = data;
+  setCopyEnabled(true);
   const shown = Math.min(PREVIEW_ROWS, data.row_count);
   const left = data.left_out ? ` · ${data.left_out} unconfirmed invoice${data.left_out === 1 ? "" : "s"} left out` : "";
   const caption = `Showing ${shown} of ${data.row_count} row${data.row_count === 1 ? "" : "s"} from ${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}${left}`;
+  status.className = "small muted";
+  status.textContent = caption;
   box.replaceChildren(
-    !layout.columns.length ? el("p", { class: "muted", text: "Add a column to see the preview." }) :
-      el("div", { class: "table-wrap" }, el("table", { class: "plain" }, el("caption", { text: caption }),
-        el("thead", {}, el("tr", {}, data.headers.map(h => el("th", { scope: "col", text: h })))),
-        el("tbody", {}, data.rows.slice(0, PREVIEW_ROWS).map(row => el("tr", {}, row.map(cell => el("td", { text: cell })))))))
+    el("div", { class: "table-wrap" }, el("table", { class: "plain", "aria-labelledby": "export-preview-status" },
+      el("thead", {}, el("tr", {}, data.headers.map(h => el("th", { scope: "col", text: h })))),
+      el("tbody", {}, data.rows.slice(0, PREVIEW_ROWS).map(row => el("tr", {}, row.map(cell => el("td", { text: cell })))))))
   );
 }
 
@@ -306,9 +334,13 @@ async function download(path) {
 function actions(layout) {
   const copy = (key, message) => () => {
     const data = state.exportPreview;
-    if (!data?.row_count) { notify("There are no rows to copy for this selection.", true); return; }
+    if (!current()?.columns.length) { notify("This layout has no columns yet. Add a column first.", true); return; }
+    if (!data) { notify("The preview is still being updated. Try again in a moment.", true); return; }
+    if (!data.row_count) { notify("There are no rows to copy for this selection.", true); return; }
     copyText(data[key], message);
   };
+  const copyButton = (text, key, message, style = "ghost") => el("button", { type: "button", class: style,
+    "data-needs-preview": "1", disabled: !state.exportPreview, onclick: copy(key, message) }, text);
   const fileAction = (text, format) => el("button", { type: "button", class: "ghost", "data-needs-save": "1",
     disabled: state.exportDirty, onclick: async () => {
       const query = selectionQuery();
@@ -317,8 +349,8 @@ function actions(layout) {
       try { await download(`/api/exports/download?${query}`); } catch (error) { notify(error.message, true); }
     } }, text);
   return el("div", { class: "action-row" },
-    button("Copy table", copy("tsv", "Table copied with its headings. Paste it into your spreadsheet."), "primary"),
-    button("Copy rows only", copy("tsv_rows_only", "Rows copied without headings. Paste them under your sheet's headings.")),
+    copyButton("Copy table", "tsv", "Table copied with its headings. Paste it into your spreadsheet.", "primary"),
+    copyButton("Copy rows only", "tsv_rows_only", "Rows copied without headings. Paste them under your sheet's headings."),
     fileAction("Download Excel", "xlsx"), fileAction("Download CSV", "csv"),
     el("span", { id: "export-save-note", class: "small muted", hidden: !state.exportDirty, text: "Save the layout to download it." }));
 }
@@ -327,6 +359,7 @@ export function renderExport() {
   const panel = document.getElementById("panel-export");
   if (!state.exports) return;
   const layout = current();
+  state.exportPreview = null;
   panel.replaceChildren(
     el("div", { class: "section-head" }, el("div", {}, el("h1", { text: "Export" }),
       el("p", { class: "muted", text: "Choose the columns of your funder's sheet, then copy the rows and paste them into it." }))),
@@ -335,7 +368,9 @@ export function renderExport() {
     layout ? columnsEditor(layout) : null,
     selectionBox(),
     layout ? el("section", { class: "card" }, el("h2", { text: "Preview" }), actions(layout),
-      el("div", { id: "export-preview", "aria-live": "polite" }, el("p", { class: "muted", text: "Loading the preview…" }))) : null,
+      el("p", { id: "export-preview-status", class: "small muted", role: "status", "aria-live": "polite",
+        text: "Loading the preview…" }),
+      el("div", { id: "export-preview" })) : null,
     saveBar());
   if (layout) schedulePreview();
 }
