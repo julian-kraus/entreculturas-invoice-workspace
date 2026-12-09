@@ -11,6 +11,28 @@ const CHECK_LABEL = {
   regex: "Follows a pattern",
 };
 
+const PROJECT_LABEL = {
+  period_start: "Project start", period_end: "Project end", currency: "Local currency",
+  exchange_rate: "Exchange rate", reporting_currency: "Reporting currency",
+};
+// The export column each field of a type fills, the same way the server reads it.
+function exportKeys(typeId) {
+  const known = new Set((state.config.export_keys || []).map(k => k.key));
+  const defaults = state.config.default_export_keys || {};
+  const fields = state.draft.fields.filter(f => f.type_id === typeId);
+  const explicit = new Set(fields.filter(f => known.has(f.export_key)).map(f => f.export_key));
+  return new Map(fields.map(f => {
+    if (known.has(f.export_key)) return [f.id, f.export_key];
+    if (f.export_key === "") return [f.id, ""];
+    const key = Object.hasOwn(defaults, f.name) ? defaults[f.name] : undefined;
+    return [f.id, key && !explicit.has(key) ? key : ""];
+  }));
+}
+
+function exportKeyLabel(key) {
+  return (state.config.export_keys || []).find(k => k.key === key)?.label || key;
+}
+
 // ---------- setup ----------
 export async function loadSetup() {
   const [config] = await Promise.all([api("GET", "/api/config"), loadProposals()]);
@@ -87,6 +109,7 @@ function filterBar(withStatus) {
 
 function guidelinesView() {
   const files = state.config.guidelines || [];
+  const notes = (state.config.project.notes || "").trim();
   const picker = el("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true, hidden: true,
     onchange: async e => {
       if (!(await confirmLeave())) return;
@@ -98,7 +121,7 @@ function guidelinesView() {
     files.length ? el("ul", {}, files.map(name => el("li", { text: name }))) :
       el("p", { class: "muted", text: state.config.rules.length ? "This setup contains rules. Add the source guidelines here so staff can verify them." : "Add the project guidelines, then ask the assistant to propose rules." }),
     el("div", { class: "action-row" }, picker, button("Add guidelines", () => picker.click()),
-      files.length ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines in project "${state.current}". Include the source file and page for each proposal.`) : null));
+      files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${state.current}". Include the source (file and page, or project information) for each proposal.`) : null));
 }
 
 function rulesView() {
@@ -202,19 +225,61 @@ function typesView() {
 
 function fieldsView() {
   const fields = state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter);
+  const selects = [];
+  const warning = el("p", { class: "small warning-text", role: "status" });
+  const refreshExport = () => {
+    const problems = [];
+    for (const typeId of new Set(state.draft.fields.map(f => f.type_id))) {
+      const keys = exportKeys(typeId);
+      for (const select of selects.filter(s => s.dataset.type === typeId)) select.value = keys.get(select.dataset.field) || "";
+      const used = state.draft.fields.filter(f => f.type_id === typeId && f.export_key).map(f => f.export_key);
+      const twice = [...new Set(used.filter((key, i) => used.indexOf(key) !== i))];
+      const typeName = state.draft.invoice_types.find(t => t.id === typeId)?.name || typeId;
+      for (const key of twice) problems.push(`${typeName}: two fields are used in export as "${exportKeyLabel(key)}". Choose one before saving.`);
+    }
+    warning.textContent = problems.join(" ");
+    warning.hidden = !problems.length;
+  };
   const cards = fields.map((f) => {
     const kind = bind(f, "kind", el("select", {}, el("option", { value: "text", text: "Text" }), el("option", { value: "amount", text: "Amount" }), el("option", { value: "date", text: "Date" })));
     kind.value = f.kind || "text";
+    const exportAs = el("select", { "data-type": f.type_id, "data-field": f.id, onchange: (e) => { f.export_key = e.target.value; markDirty(); refreshExport(); } },
+      el("option", { value: "", text: "Not used in export" }),
+      (state.config.export_keys || []).map(k => el("option", { value: k.key, text: k.label })));
+    selects.push(exportAs);
     return el("div", { class: "card" },
       el("div", { class: "head" }, el("b", { text: f.label }), el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
       el("div", { class: "grid2" },
         el("label", {}, "Label", bind(f, "label", el("input", { value: f.label || "" }))),
         el("label", {}, "Kind of value", kind),
+        el("label", {}, "Use in export as", exportAs),
         el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document")),
       el("label", {}, "How to find it", bind(f, "hint", el("textarea", { id: `hint-${f.id}`, value: f.hint || "" }))));
   });
+  refreshExport();
   return el("div", {}, addDefinitionForm("field"), filterBar(false), el("p", { class: "small muted", text: "The values the assistant reads from each invoice type." }),
+    standardFieldsNote(), warning,
     el("div", { class: "cards" }, cards.length ? cards : el("p", { class: "muted", text: "No fields for this type." })), saveBar(["fields"]));
+}
+
+function standardFieldsNote() {
+  const standard = state.config.standard_fields || [];
+  if (!standard.length) return null;
+  const typeId = state.typeFilter;
+  const own = new Set(state.draft.fields.filter(f => f.type_id === typeId).map(f => f.name));
+  const missing = typeId ? standard.filter(f => !own.has(f.name)) : [];
+  const customize = (field) => {
+    let index = state.draft.fields.length + 1;
+    while (state.draft.fields.some(i => i.id === `F${index}`)) index++;
+    state.draft.fields.unshift({ id: `F${index}`, type_id: typeId, name: field.name, label: field.label, kind: field.kind,
+      required: false, hint: field.hint });
+    markDirty(); renderSetup();
+  };
+  return el("div", { class: "card" },
+    el("p", { class: "small", text: `Every invoice type also has: ${standard.map(f => f.label).join(", ")}. The assistant reads them on each check.` }),
+    missing.length ? el("div", { class: "action-row small" }, missing.map(f => el("button", { type: "button", class: "ghost",
+      "aria-label": `Customize ${f.label} for this type`, onclick: () => customize(f) }, `Customize ${f.label} for this type`)))
+      : typeId ? null : el("p", { class: "small muted", text: "Choose an invoice type above to customize them for that type." }));
 }
 
 function learningsView() {
@@ -228,13 +293,33 @@ function learningsView() {
 
 function projectView() {
   const p = state.draft.project;
+  const rateLine = el("p", { id: "exchange-rate-line", class: "small", "aria-live": "polite" });
+  const showRate = () => {
+    const rate = String(p.exchange_rate ?? "").trim().replace(".", ",");
+    rateLine.textContent = rate ? `1 ${(p.reporting_currency || "EUR").toUpperCase()} = ${rate} ${p.currency || "local currency"}` : "No exchange rate set yet: amounts in euros stay empty.";
+  };
+  const live = (input) => { input.addEventListener("input", showRate); return input; };
+  showRate();
   return el("div", { class: "card" },
     el("label", {}, "Project name", bind(p, "name", el("input", { value: p.name || "" }))),
     el("label", {}, "Funder", bind(p, "funder", el("input", { value: p.funder || "" }))),
     el("div", { class: "grid2" },
       el("label", {}, "Project start", bind(p, "period_start", el("input", { type: "date", value: p.period_start || "" }))),
-      el("label", {}, "Project end", bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" }))),
-      el("label", {}, "Main currency", bind(p, "currency", el("input", { value: p.currency || "" })))),
+      el("label", {}, "Project end", bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" })))),
+    el("fieldset", {}, el("legend", { text: "Currencies" }),
+      el("div", { class: "grid2" },
+        el("label", {}, "Local currency (on the invoices)", live(bind(p, "currency", el("input", { value: p.currency || "" })))),
+        el("label", {}, "Reporting currency", live(bind(p, "reporting_currency", el("input", { value: p.reporting_currency || "", maxlength: "3", placeholder: "EUR" })))),
+        el("div", { class: "field-with-hint" },
+          el("label", {}, "Exchange rate",
+            live(bind(p, "exchange_rate", el("input", { value: String(p.exchange_rate ?? "").replace(".", ","), inputmode: "decimal",
+              "aria-describedby": "exchange-rate-hint exchange-rate-line" })))),
+          el("span", { id: "exchange-rate-hint", class: "small muted", text: "How many units of the local currency make 1 euro, from your own exchange-rate file. Example: 655,957" }))),
+      rateLine),
+    state.projectProposal ? el("p", { class: "small muted", text: "The assistant proposed changes to these details. See Waiting for your approval above." }) : null,
+    el("label", {}, "Project information",
+      bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" }))),
+    el("p", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." }),
     saveBar(["project"]));
 }
 
@@ -247,6 +332,7 @@ function changeText(value) {
 async function loadProposals() {
   const box = document.getElementById("proposals-box");
   const data = await api("GET", "/api/proposals");
+  state.projectProposal = data.changes.some((c) => c.kind === "project");
   const count = data.changes.length + data.rules.length;
   const decideChange = async (id, approve) => {
     if (!(await confirmLeave())) return;
@@ -271,10 +357,10 @@ async function loadProposals() {
     } }, "Download as Excel"));
   const items = [
     ...data.changes.map((c) => el("div", { class: "proposal" },
-      el("div", { class: "head" }, el("b", { text: `Change ${c.kind.replace("_", " ")}: ${c.target_name}` }), pill("change", "proposed")),
+      el("div", { class: "head" }, el("b", { text: c.kind === "project" ? "Change project details" : `Change ${c.kind.replaceAll("_", " ")}: ${c.target_name}` }), pill("change", "proposed")),
       el("p", { class: "small", text: c.reason }),
       el("div", { class: "diff" }, Object.keys(c.after).map((k) => el("div", {},
-        el("span", { class: "muted small", text: k.replace("_", " ") }),
+        el("span", { class: "muted small", text: PROJECT_LABEL[k] || k.replaceAll("_", " ") }),
         el("div", { class: "before", text: changeText(c.before[k]) }),
         el("div", { class: "after", text: changeText(c.after[k]) })))),
       c.evidence.length ? el("p", { class: "small muted", text: `Based on: ${c.evidence.join(", ")}` }) : null,

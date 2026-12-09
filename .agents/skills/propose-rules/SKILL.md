@@ -9,18 +9,24 @@ Resolve the project once at the start. Pin that slug with `INVOICE_PROJECT` on a
 
 Work from the repository root.
 
-1. Run `./.tools/uv run tools/project.py show` to see the invoice types, their fields and the rules already confirmed.
-2. Run `./.tools/uv run tools/guidelines.py list`. If there are no files, ask the person to add the guidelines on the workspace page under Project setup.
+1. Run `./.tools/uv run tools/project.py show` to see the invoice types, their fields and the rules already confirmed. Note `project.notes`, the free text staff wrote under "Project information" (dates, exchange rate, partners, budget details), and the current `period_start`, `period_end`, `currency` (the local currency on the invoices), `reporting_currency` and `exchange_rate`.
+2. Run `./.tools/uv run tools/guidelines.py list`. If there are no files but the project information is filled in, continue with the project information alone. If both are empty, ask the person to add the guidelines or the project information on the workspace page under Project setup.
 3. Read each guideline: `./.tools/uv run tools/guidelines.py text "<file>"` (add `--pages 10-20` for long documents). If it says the PDF is a scan, tell the person you cannot read scanned guidelines yet.
 4. Find requirements that can be checked on an invoice or its supporting documents: required stamps, signatures, information that must appear, dates, limits, payment proof.
-5. For each one, draft a rule in the format shown in `./.tools/uv run tools/rules.py` (run it without arguments to see it):
+5. Read the project information as well. Requirements found there become rules like the others, with `source` set to `Project information` and a `reason` that quotes the sentence they come from. If it gives the project period and no confirmed or proposed `date_in_period` rule exists, propose one on the invoice date field.
+6. For each requirement, draft a rule in the format shown in `./.tools/uv run tools/rules.py` (run it without arguments to see it):
    - Prefer `visual` for anything you judge by looking at the document, and `required`, `range`, `enum`, `regex` or `date_in_period` when a field value decides it.
    - Write `description` as one plain sentence a reviewer understands, in the language of the guidelines.
    - Fill `hint` with where to look: which document in the bundle (invoice, receipt, funds request, bank statement) and where on it.
    - Fill `reason` with what in the guideline asks for this, in one sentence.
-   - `source` must name the file, the page and, if there is one, the section.
+   - `source` must name the file, the page and, if there is one, the section, or be `Project information`.
    - Skip anything already covered by a confirmed rule.
-6. Save the list to `projects/<project>/work/proposed-rules.json` and run `./.tools/uv run tools/rules.py propose <that file>`. Fix any problems it reports.
-7. Reply with a short list of the proposed rules in plain words, and ask the person to approve or reject each one on the workspace page: they appear at the top of Project setup. Proposed rules are not applied until someone confirms them.
+7. Save the list to `projects/<project>/work/proposed-rules.json` and run `./.tools/uv run tools/rules.py propose <that file>`. Fix any problems it reports.
+8. Propose project details. When the project information states the project start or end date, the local currency, the reporting currency or the exchange rate, and the project details are empty or differ:
+   - Run `./.tools/uv run tools/proposals.py list` first and skip details that already wait for approval.
+   - Draft one change with `"kind": "project"`, `"target": "project"`, the `changes` (`period_start` and `period_end` as `YYYY-MM-DD`, both dates together when both are stated; `currency`; `reporting_currency` as a three-letter code such as `EUR`; `exchange_rate` as the units of local currency for 1 euro, written as stated, for example `655,957`), a one-sentence `reason` quoting the project information and `"evidence": ["Project information"]`.
+   - Save it as a list to `projects/<project>/work/proposed-project-details.json` and run `./.tools/uv run tools/proposals.py propose <that file>`. Fix any problems it reports.
+   - If a date, currency or exchange rate is ambiguous (for example the rate is given the other way round, euros per unit of local currency, or several rates are mentioned), ask the person instead of guessing.
+9. Reply with a short list of the proposed rules and project details in plain words, and ask the person to approve or reject each one on the workspace page: they appear under "Waiting for your approval" at the top of Project setup. Nothing is applied until someone approves it.
 
-Do not change rules that are already confirmed.
+Do not change rules that are already confirmed. Never edit the project details yourself: propose them.

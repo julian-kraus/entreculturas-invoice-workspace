@@ -18,6 +18,7 @@ Resolve the requested project using `tools/project.py list` and pin its slug wit
 - `fields_by_type`: the fields to read for each type, with hints
 - `confirmed_rules` and `visual_rules_to_judge`: the only rules you apply
 - `learnings`: tips from earlier corrections; follow them
+- `project.notes`: the project information staff wrote (eligible period, implementing partner names, budget details). Use it as context when judging visual rules and project identifiers, not as extra rules. If it conflicts with what a rule asks, judge `unclear` and ask. If it mentions a requirement no confirmed rule covers, say so in your reply and suggest proposing rules.
 
 If no project is selected, ask which project to use (see the switch-project skill).
 
@@ -29,8 +30,8 @@ With one invoice, or when you cannot start subagents, do step 3 yourself for eac
 
 With two or more invoices and subagents available, give each invoice to its own subagent, at most 4 running at once; start the next when one finishes. Give each subagent:
 - the invoice name, the project slug to pin with `INVOICE_PROJECT`, and `--set evaluation` if this is a test invoice run
-- the instruction to follow step 3 of this skill exactly (point it to this file and to result-format.md), and not to run `proposals.py`
-- the instruction to report back only: the invoice name, the save result (status, failed and unclear rules, staged or not), its questions, and for each ambiguous description the `kind`, `target` id, what was unclear and a suggested clearer text. No other invoice details, since invoices contain personal data.
+- the instruction to load the project as in step 1 (with that slug, without asking) and follow step 3 of this skill exactly (point it to this file and to result-format.md), and not to run `proposals.py`
+- the instruction to report back only: the invoice name, the save result (status, failed and unclear rules, staged or not), its questions, and for each ambiguous description the `kind`, `target` id, what was unclear and a suggested clearer text, and any requirement from `project.notes` that no confirmed rule covers. No other invoice details, since invoices contain personal data.
 
 Saving from several subagents at once is safe; if a save says another operation is busy, wait briefly and save again. If a subagent fails or returns without a saved result, check that invoice yourself with step 3.
 
@@ -43,6 +44,11 @@ b. **Map the pages.** Before reading any field, write a short page map in your w
 c. **Choose the invoice type** from the main document: the type whose description fits best. Write one sentence on why. If none fits well, pick the closest and add a question.
 
 d. **Read every field of that type.** Use the page map to look on the page where each value should be: invoice fields on the main document, payment details on the payment proof. Copy values as written on the document, keeping the original number format and currency. Set `status` to `found`, `uncertain` (hard to read or partly guessed) or `not_found`. Never invent a value. If a value appears on more than one page with different contents, use the main document and say which page you used in the field's `note`.
+
+   Every type's fields in `fields_by_type` include `expense_description`, `payment_date` and `payment_method`, unless the type defines its own:
+   - `expense_description`: a few words on what was bought or paid, in the language of the documents (for example "Material de oficina").
+   - `payment_date` and `payment_method`: from the payment proof in the bundle (receipt, bank statement, transfer order), as found in the page map. Write the method as shown: cash, bank transfer, cheque with its number, or bank charge. Use `not_found` when the bundle has no payment proof.
+   Never convert amounts to euros and never split an invoice into expense lines; staff do that on the workspace page with the project's exchange rate.
 
 e. **Judge the visual rules.** For each rule in `visual_rules_to_judge` that belongs to this type, decide `pass`, `fail` or `unclear`, with one sentence quoting what you saw and on which page. Use the page map: if a rule needs a supporting document (a receipt, a payment proof, a signature) and the map shows the file does not contain one, say so plainly in the reason. Use `unclear` when you cannot tell. Never pass a rule you could not see evidence for.
 

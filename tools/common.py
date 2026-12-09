@@ -202,6 +202,32 @@ def log(slug: str, who: str, action: str, detail: dict | None = None) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def describe_changes(before, after) -> dict:
+    """A short, readable before/after for the history, item by item."""
+    if isinstance(before, dict) or isinstance(after, dict):
+        before, after = before or {}, after or {}
+        keys = sorted(set(before) | set(after))
+        return {"changed": [{"what": k, "before": before.get(k), "after": after.get(k)}
+                            for k in keys if before.get(k) != after.get(k)]}
+    old = {item.get("id"): item for item in before or [] if isinstance(item, dict)}
+    new = {item.get("id"): item for item in after or [] if isinstance(item, dict)}
+    changes = []
+    for item_id in sorted(set(old) | set(new), key=str):
+        a, b = old.get(item_id), new.get(item_id)
+        if a == b:
+            continue
+        if a is None:
+            changes.append({"what": item_id, "change": "added", "after": b})
+        elif b is None:
+            changes.append({"what": item_id, "change": "removed", "before": a})
+        else:
+            keys = sorted(set(a) | set(b))
+            changes.append({"what": item_id, "change": "edited",
+                            "before": {k: a.get(k) for k in keys if a.get(k) != b.get(k)},
+                            "after": {k: b.get(k) for k in keys if a.get(k) != b.get(k)}})
+    return {"changed": changes}
+
+
 def read_history(slug: str, limit: int = 200) -> list[dict]:
     path = project_dir(slug) / "history.jsonl"
     if not path.exists():

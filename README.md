@@ -40,8 +40,10 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 | Add and check invoices | Invoices, then chat | Drop PDFs or photos on **Add invoices**. Open one and choose **Copy check request**, or expand the pending batch to see its filenames. Paste the request into Claude Code or Codex in this workspace. |
 | Verify a rule | Invoice review | Select a finding's numbered mark to see its evidence. **Copy question** includes the project, invoice, rule and marked page. |
 | Correct and confirm | Invoice review | Open **Extracted values → Edit value** or **Rule findings → Change decision**. Review the proposed corrections and choose **Confirm review**. A project tip or edit to a field's instructions applies to future checks. |
+| Split an invoice into expense lines | Invoice review | Open **Expense lines**. One line covers the whole invoice at 100%. Add lines when only part of it is charged to the project or it covers several expenses, then choose **Update amounts** to see the euro amounts. Split lines are kept when you accept a recheck. |
 | Recheck a confirmed invoice | Invoice review, then chat | Copy the recheck request. Compare the candidate with the confirmed decision when it returns. The existing confirmed row stays available until you accept the recheck. |
 | Record or share the decision | Invoices or invoice review | Download the project workbook from the list. Within one invoice, download the marked PDF or copy its confirmed spreadsheet row. |
+| Fill in the funder's justification sheet | Export | Choose or build a layout with the columns of the funder's sheet in their order, choose the invoices (all confirmed, a filter by type and date, or those ticked in the invoice list with **Export selected**), then **Copy table** or **Copy rows only** and paste into the sheet. Numbers use a decimal comma and dates dd/mm/yyyy. Only invoices with a confirmed review are exported; the preview says how many were left out. **Download Excel** and **Download CSV** use the saved layout. |
 | Share pilot feedback | History | Select entries, expand their details, then download the selected entries as a text file. |
 
 ## Setting up a project
@@ -50,11 +52,13 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 2. Under **Project setup**, add the funder's guidelines and copy the request to propose rules into chat. Proposed rules include the document and page that support them.
 3. Review each proposal and approve the rules that apply. Use the type and status filters to inspect the confirmed rules. An invoice with no applicable project rules is labeled explicitly.
 4. Under **Invoice types** and **Fields to extract**, add definitions or edit descriptions in the team's own words.
+5. Under **Project details**, enter the exchange rate from your own exchange-rate file: how many units of the local currency make 1 euro. Without it, euro amounts stay empty. Under **Fields to extract**, **Use in export as** says which column of the expense list each field fills.
 
 ## Improving and sharing the setup
 
 - Choose **Edit project field instructions** when the assistant should read that field differently on future invoices. **Suggest improvements** in chat uses previous corrections to propose changes for review.
-- Under **Project setup**, **Download setup to share** exports project details, invoice types, fields, rules and tips. Your colleague can import that file into a new project. Review the tips and source references before sharing. **Download as Excel** provides a readable version of the setup.
+- Under **Project setup**, **Download setup to share** exports project details, invoice types, fields, rules, tips and export layouts. Your colleague can import that file into a new project. Review the tips and source references before sharing. **Download as Excel** provides a readable version of the setup.
+- Every project starts with a general **Expense list** export layout. Adjust its headings and columns to your funder's sheet and save it. Under **Export**, **Download layout** gives a small file a colleague can add with **Import layout**; columns the other project can't fill stay empty and are named when importing.
 - Under **Evaluation**, select a confirmed invoice to save the reviewed answers as a test case. Keep some cases aside for an independent check. After changing the setup, ask the assistant to **run the test invoices** and inspect missed problems and false alarms under **Evaluation**.
 
 ## What changes are safe
@@ -69,6 +73,7 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 - `skills/`: the source of the skills. `./.tools/uv run tools/sync_skills.py` copies them to `.claude/skills/` (Claude Code) and `.agents/skills/` (Codex). Copies are used because Git on Windows often skips symbolic links.
 - `AGENTS.md`: instructions for the assistant. `CLAUDE.md` imports it for Claude Code.
 - `app/`: the workspace page. It listens only on this computer and never calls an AI.
+- `tools/export.py`: export layouts (`projects/<project>/exports.json`) and the export rows the page and the command line share: `list`, `rows`, `tsv` and `xlsx` with `--invoices a,b,c` or `--type`, `--from`, `--to`.
 - `tools/import_csv_config.py`: creates a project from the CSV configuration of the earlier invoice agent prototype.
 - Evidence marks: the page image gets a 12 × 16 grid (`tools/grid.py`). The assistant names the cells, refines them on an enlarged 4 × 4 grid and confirms each box on a close-up. Only values a rule checks are marked, and boxes it cannot confirm are left out.
 
