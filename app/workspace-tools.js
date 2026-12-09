@@ -68,15 +68,17 @@ export async function loadTests() {
 }
 
 // ---------- history ----------
-function describeHistory(value, label = "") {
+const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "main currency" };
+
+function describeHistory(value, label = "", key = "") {
   if (Array.isArray(value)) {
-    return value.flatMap((item) => describeHistory(item, label));
+    return value.flatMap((item) => describeHistory(item, label, key));
   }
   if (value && typeof value === "object") {
     return Object.entries(value).flatMap(([key, item]) =>
-      describeHistory(item, [label, key.replaceAll("_", " ")].filter(Boolean).join(" · ")));
+      describeHistory(item, [label, HISTORY_NAMES[key] || key.replaceAll("_", " ")].filter(Boolean).join(" · "), key));
   }
-  const text = value === null || value === "" ? "(empty)" : String(value);
+  const text = value === null || value === "" ? "(empty)" : key === "what" && HISTORY_NAMES[value] ? HISTORY_NAMES[value] : String(value);
   return [label ? `${label}: ${text}` : text];
 }
 

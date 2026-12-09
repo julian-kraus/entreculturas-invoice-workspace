@@ -240,8 +240,8 @@ function projectView() {
       el("label", {}, "Main currency", bind(p, "currency", el("input", { value: p.currency || "" })))),
     state.projectProposal ? el("p", { class: "small muted", text: "The assistant proposed changes to these details. See Waiting for your approval above." }) : null,
     el("label", {}, "Project information",
-      bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" })),
-      el("span", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." })),
+      bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" }))),
+    el("p", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." }),
     saveBar(["project"]));
 }
 
