@@ -148,3 +148,153 @@ def test_rerunning_rules_or_saving_draft_keeps_confirmed_outcome(project):
                                              "revision": before["revision"]})
     assert workbook_row(project)[5] == "125"
     assert detail(project)["candidate"]["result"]["review"]["fields"]["total_amount"] == "127"
+
+
+# -- #3 expense lines in the review -----------------------------------------------
+
+LINES = [
+    {"description": "Salario coordinadora", "amount": None, "percent": "40,5", "funder_percent": "100"},
+    {"description": "Salario técnico", "amount": "1.000,50", "percent": "100", "funder_percent": None},
+]
+STORED_LINES = [
+    {"description": "Salario coordinadora", "amount": None, "percent": "40.5", "funder_percent": "100"},
+    {"description": "Salario técnico", "amount": "1000.50", "percent": "100", "funder_percent": None},
+]
+
+
+def review_with(slug, **extra):
+    return results.save_review(slug, "receipt", {"status": "confirmed", "revision": detail(slug)["revision"]} | extra)
+
+
+def stored_review(slug):
+    return common.load_json(common.result_path(slug, "receipt"))["review"]
+
+
+def before_after_pairs(value):
+    """Every nested {"before": ..., "after": ...} in a history entry."""
+    found = []
+    if isinstance(value, dict):
+        if "before" in value and "after" in value:
+            found.append((value["before"], value["after"]))
+        for item in value.values():
+            found.extend(before_after_pairs(item))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(before_after_pairs(item))
+    return found
+
+
+def test_save_review_stores_normalized_lines_and_logs_them(project):
+    import json
+
+    check(project)
+    review_with(project, lines=LINES, paid_in_reporting_currency=True)
+    review = stored_review(project)
+    assert review["lines"] == STORED_LINES
+    assert review["paid_in_reporting_currency"] is True
+    entry = next(e for e in common.read_history(project) if e["action"] == "review saved")
+    pairs = before_after_pairs(entry["detail"])
+    assert any("Salario coordinadora" in json.dumps(after, ensure_ascii=False)
+               and "Salario coordinadora" not in json.dumps(before, ensure_ascii=False) for before, after in pairs)
+    view = detail(project)
+    assert len(view["expense_lines"]) == 2
+    assert [line["line"] for line in view["expense_lines"]] == [1, 2]
+    json.dumps(view["expense_lines"])
+
+
+def test_default_line_is_stored_as_no_lines_key(project):
+    check(project)
+    review_with(project, lines=[{"description": None, "amount": None, "percent": "100", "funder_percent": None}])
+    assert "lines" not in stored_review(project)
+    lines = detail(project)["expense_lines"]
+    assert len(lines) == 1 and lines[0]["line"] == 1
+    check(project, "120")
+    results.accept_recheck(project, "receipt", {"revision": detail(project)["revision"],
+                                                "candidate_revision": detail(project)["candidate"]["revision"]})
+    assert "lines" not in stored_review(project)
+
+
+def test_unchanged_lines_are_not_logged_as_changed(project):
+    import json
+
+    check(project)
+    review_with(project, lines=LINES)
+    first = next(e for e in common.read_history(project) if e["action"] == "review saved")
+    assert any("Salario" in json.dumps(after, ensure_ascii=False) for _, after in before_after_pairs(first["detail"]))
+    review_with(project, lines=STORED_LINES)
+    assert stored_review(project)["lines"] == STORED_LINES
+    entry = next(e for e in common.read_history(project) if e["action"] == "review saved")
+    pairs = before_after_pairs(entry["detail"])
+    assert not any("Salario" in json.dumps(after, ensure_ascii=False) for _, after in pairs)
+
+
+@pytest.mark.parametrize("bad_line", [
+    {"percent": "150"},
+    {"percent": "100,01"},
+    {"percent": "-10"},
+    {"percent": "0"},
+    {"percent": "mucho"},
+    {"percent": "50", "funder_percent": "101"},
+    {"percent": "50", "funder_percent": "-1"},
+    {"percent": "50", "funder_percent": "abc"},
+    {"percent": "50", "amount": "-100"},
+    {"percent": "50", "amount": "cien"},
+])
+def test_invalid_lines_are_rejected_and_file_unchanged(project, bad_line):
+    check(project)
+    path = common.result_path(project, "receipt")
+    raw = path.read_bytes()
+    line = {"description": None, "amount": None, "funder_percent": None} | bad_line
+    with pytest.raises(common.WorkspaceError):
+        review_with(project, lines=[line])
+    assert path.read_bytes() == raw
+
+
+def test_accept_recheck_keeps_lines_and_paid_in_eur_flag(project):
+    check(project)
+    review_with(project, lines=LINES, paid_in_reporting_currency=False, fields={"total_amount": "125"})
+    before = detail(project)
+    assert check(project, "130")["staged"]
+    pending = detail(project)
+    results.accept_recheck(project, "receipt", {"revision": before["revision"],
+                                                "candidate_revision": pending["candidate"]["revision"]})
+    review = stored_review(project)
+    assert review["status"] == "confirmed"
+    assert review["lines"] == STORED_LINES
+    assert review["paid_in_reporting_currency"] is False
+    assert len(detail(project)["expense_lines"]) == 2
+
+
+def test_old_result_without_lines_shows_one_full_line(project):
+    import json
+
+    check(project)
+    path = common.result_path(project, "receipt")
+    old = {"invoice": "receipt", "type_id": "DOC", "status": "passes", "rule_results": [],
+           "fields": {"total_amount": {"value": "100", "status": "found"}}, "visual": {},
+           "review": {"status": "confirmed", "fields": {}, "rules": {}}}
+    common.save_json(path, old)
+    raw = path.read_bytes()
+    lines = detail(project)["expense_lines"]
+    assert len(lines) == 1
+    line = lines[0]
+    assert line["line"] == 1 and line["lines_total"] == 1
+    assert "100" in json.dumps(line["share_percent"])
+    assert path.read_bytes() == raw
+
+
+def test_standard_fields_are_accepted_in_checks_and_reviews(project):
+    draft = reading()
+    draft["fields"] |= {"expense_description": {"value": "Material de oficina", "status": "found"},
+                        "payment_date": {"value": "31/03/2025", "status": "found"},
+                        "payment_method": {"value": "Transferencia bancaria", "status": "found"}}
+    results.save(project, "receipt", draft, "invoices")
+    saved = common.load_json(common.result_path(project, "receipt"))
+    assert saved["fields"]["payment_method"]["value"] == "Transferencia bancaria"
+    assert detail(project)["expense_lines"][0]["fields"]["description"] == "Material de oficina"
+    review_with(project, fields={"expense_description": "Material de limpieza"})
+    assert stored_review(project)["fields"]["expense_description"] == "Material de limpieza"
+    assert detail(project)["expense_lines"][0]["fields"]["description"] == "Material de limpieza"
+    draft["fields"]["unknown_field"] = {"value": "x", "status": "found"}
+    with pytest.raises(common.WorkspaceError):
+        results.save(project, "receipt", draft, "invoices")

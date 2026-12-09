@@ -37,6 +37,7 @@ from common import (  # noqa: E402
     set_current_project, set_dirs, storage_slug, work_dir,
 )
 from evaluate import add as add_test_invoice, score, truth_dir  # noqa: E402
+from expenses import EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
@@ -321,6 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             config = load_config(slug)
             config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*") if p.is_file())
+            config["export_keys"] = [{"key": key, "label": label} for key, label in EXPORT_KEYS.items()]
+            config["standard_fields"] = STANDARD_FIELDS
             return self.send_json(config)
         if path == "/api/invoices":
             return self.send_json(invoice_list(slug))
@@ -402,6 +405,9 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/result/") and path.endswith("/review"):
             invoice_id = check_id(path.split("/")[3], "invoice")
             return self.send_json({"result": result_store.save_review(slug, invoice_id, body)})
+        if path.startswith("/api/result/") and path.endswith("/lines-preview"):
+            invoice_id = check_id(path.split("/")[3], "invoice")
+            return self.send_json(result_store.preview_lines(slug, invoice_id, body))
         if path.startswith("/api/result/") and path.endswith("/accept-recheck"):
             invoice_id = check_id(path.split("/")[3], "invoice")
             return self.send_json({"result": result_store.accept_recheck(slug, invoice_id, body)})
@@ -436,6 +442,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise WorkspaceError("Every item needs its own id.")
         if part == "project" and not isinstance(value.get("notes", ""), str):
             raise WorkspaceError("Project information must be text.")
+        if part == "project":
+            value = normalize_project(value)
+        if part == "fields":
+            validate_fields(value)
         file = project_dir(slug) / filename
         before = load_json(file, [] if kind is list else {})
         save_json(file, value)

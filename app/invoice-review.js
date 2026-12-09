@@ -10,6 +10,9 @@ const STATUS_LABEL = {
   "not checked": "Not checked yet",
 };
 const OUTCOME_LABEL = { passed: "Passed", failed: "Failed", unclear: "Unclear", not_applicable: "Does not apply" };
+const DEFAULT_LINE = { description: null, amount: null, percent: "100", funder_percent: null };
+// The expense lines being edited for the open invoice; sent with the review only when changed.
+let expense = null;
 
 export async function loadInvoices() {
   const invoices = await api("GET", "/api/invoices");
@@ -115,7 +118,7 @@ function candidatePanel(official, candidate, project, invoiceId) {
     } catch (error) { notify(error.message, true); } finally { accept.disabled = false; }
   }, "primary");
   return el("section", { class: "candidate-panel" }, el("h3", { text: "Recheck awaiting review" }),
-    el("p", { text: "Exports continue to use the confirmed decision until you accept this recheck." }),
+    el("p", { text: "Exports continue to use the confirmed decision until you accept this recheck. Split expense lines and the currency choice are kept when you accept." }),
     differences.length ? el("div", { class: "table-wrap" }, el("table", { class: "plain" },
       el("thead", {}, el("tr", {}, ["Change", "Confirmed", "Recheck"].map(t => el("th", { text: t })))),
       el("tbody", {}, differences.map(row => el("tr", {}, row.map(value => el("td", { text: String(value) }))))))) :
@@ -130,6 +133,7 @@ function candidatePanel(official, candidate, project, invoiceId) {
 }
 
 function renderDetail() {
+  expense = null;
   const { result, pages, marks, candidate, confirmed_row } = state.detail;
   const id = state.selected, project = state.current;
   const invoice = state.invoices.find(i => i.id === id);
@@ -164,21 +168,20 @@ function renderDetail() {
     result.summary ? el("p", { text: result.summary }) : null,
     result.questions?.length ? el("div", { class: "questions" }, el("b", { text: "Questions from the check" }),
       el("ul", {}, result.questions.map(q => el("li", { text: q })))) : null);
-  const findings = findingsList(result, marks, basePrompt);
-  const values = fieldsTable(result, marks);
+  const views = { findings: findingsList(result, marks, basePrompt), values: fieldsTable(result, marks), lines: expenseView(result) };
+  const tabs = { findings: button("Rule findings", () => switchView("findings")),
+    values: button("Extracted values", () => switchView("values")), lines: button("Expense lines", () => switchView("lines")) };
   const switchView = name => {
     state.reviewView = name;
-    findings.hidden = name !== "findings";
-    values.hidden = name !== "values";
-    findingsButton.setAttribute("aria-pressed", String(!findings.hidden));
-    valuesButton.setAttribute("aria-pressed", String(!values.hidden));
+    for (const [key, view] of Object.entries(views)) {
+      view.hidden = key !== name;
+      tabs[key].setAttribute("aria-pressed", String(key === name));
+    }
   };
-  const findingsButton = button("Rule findings", () => switchView("findings"));
-  const valuesButton = button("Extracted values", () => switchView("values"));
   switchView(state.reviewView);
   const review = el("div", { class: "review-detail" },
-    el("div", { class: "view-tabs", role: "group", "aria-label": "Review content" }, findingsButton, valuesButton),
-    findings, values, reviewBox(result));
+    el("div", { class: "view-tabs", role: "group", "aria-label": "Review content" }, Object.values(tabs)),
+    Object.values(views), reviewBox(result));
   container.replaceChildren(header, summary,
     ...(candidate ? [candidatePanel(result, candidate, project, id)] : []),
     el("div", { class: "detail-grid" }, review, viewer(pages, marks)));
@@ -236,6 +239,7 @@ function fieldsTable(result, marks) {
   const previous = result.review?.fields || {};
   const configured = state.config.fields.filter(f => f.type_id === result.type_id);
   const byName = new Map(configured.map(f => [f.name, f]));
+  for (const f of state.config.standard_fields || []) if (!byName.has(f.name)) byName.set(f.name, f);
   for (const name of Object.keys(original)) if (!byName.has(name)) byName.set(name, { name, label: name });
   const items = [...byName.values()].map(f => {
     const read = original[f.name] || {};
@@ -255,6 +259,85 @@ function fieldsTable(result, marks) {
         "data-edit-field": f.id, "data-type": result.type_id }) : null);
   });
   return el("ul", { class: "findings" }, items.length ? items : [el("li", { class: "empty", text: "No fields configured for this type." })]);
+}
+
+// ---------- expense lines ----------
+function decimalComma(value) {
+  return value === null || value === undefined ? "" : String(value).replace(".", ",");
+}
+
+function computedText(line) {
+  const setup = state.detail.expense_setup;
+  if (!line) return "Press Update amounts to see the amounts for this line.";
+  const d = line.display;
+  if (d.total_eur === null) {
+    if (!line.paid_in_reporting_currency && !setup.exchange_rate) return "Not available: set the exchange rate in Project setup.";
+    return "Not available: this invoice has no amount.";
+  }
+  const split = d.funder_amount === null ? "Funder and others: not split" : `Funder ${d.funder_amount} € · Others ${d.other_amount} €`;
+  return `Total ${d.total_eur} € · Charged ${d.imputed_eur} € · ${split}`;
+}
+
+function expenseView(result) {
+  const setup = state.detail.expense_setup;
+  const review = result.review || {};
+  expense = {
+    lines: (review.lines?.length ? review.lines : [DEFAULT_LINE]).map(line => ({ ...line })),
+    paid: typeof review.paid_in_reporting_currency === "boolean" ? review.paid_in_reporting_currency : null,
+    computed: state.detail.expense_lines, changed: false,
+  };
+  const section = el("section", { class: "expense-lines" });
+  const changed = (rerender = false) => {
+    expense.changed = true;
+    state.reviewDirty = true;
+    if (rerender) { expense.computed = null; draw(); }
+    else for (const text of section.querySelectorAll(".computed")) text.textContent = "Press Update amounts to recalculate.";
+  };
+  const currency = () => {
+    const paid = expense.paid ?? setup.detected_paid_in_reporting;
+    const detected = expense.paid === null ? " (detected from the currency field)" : "";
+    const option = (value, text) => el("label", { class: "radio" },
+      el("input", { type: "radio", name: "paid-in", checked: paid === value, onchange: () => { expense.paid = value; changed(true); } }),
+      text + (paid === value ? detected : ""));
+    const rate = setup.exchange_rate ? `converted at ${decimalComma(setup.exchange_rate)}` : "no exchange rate set in Project setup";
+    return el("fieldset", {}, el("legend", { text: "Amounts on this invoice are in" }),
+      option(false, `${setup.local_currency || "Local currency"} (${rate})`),
+      option(true, `${setup.reporting_currency === "EUR" ? "Euros" : setup.reporting_currency}, no conversion`));
+  };
+  const lineBox = (line, index) => {
+    const n = index + 1;
+    const input = (key, label, attrs = {}) => el("label", {}, label, el("input", {
+      value: key === "description" ? line[key] ?? "" : decimalComma(line[key]), ...attrs,
+      oninput: e => { line[key] = e.target.value.trim() === "" ? null : e.target.value; changed(); } }));
+    return el("fieldset", { class: "expense-line" }, el("legend", { text: `Line ${n}` }),
+      input("description", "Description", { placeholder: setup.invoice_description || "Description of the invoice" }),
+      el("div", { class: "grid2" },
+        input("amount", "Amount (leave empty to use the whole invoice total)", { inputmode: "decimal" }),
+        input("percent", "% charged to the project", { inputmode: "decimal" }),
+        input("funder_percent", "% of that charged to the funder (the rest goes to other entities)", { inputmode: "decimal" })),
+      el("p", { class: "computed small", "aria-live": "polite", text: computedText(expense.computed?.[index]) }),
+      expense.lines.length > 1 ? el("button", { type: "button", class: "ghost", "aria-label": `Remove line ${n}`,
+        onclick: () => { expense.lines.splice(index, 1); changed(true); } }, `Remove line ${n}`) : null);
+  };
+  const update = button("Update amounts", async () => {
+    update.disabled = true;
+    try {
+      const body = { lines: expense.lines, fields: collectReview().fields };
+      if (expense.paid !== null) body.paid_in_reporting_currency = expense.paid;
+      const data = await api("POST", `/api/result/${encodeURIComponent(state.selected)}/lines-preview`, body);
+      expense.computed = data.lines;
+      draw();
+    } catch (error) { notify(error.message, true); } finally { update.disabled = false; }
+  });
+  const draw = () => section.replaceChildren(
+    el("p", { class: "small", text: "One line per expense in the funder's list. Split the invoice when only part of it is charged to the project, or when it covers several expenses." }),
+    currency(), ...expense.lines.map(lineBox),
+    el("div", { class: "action-row" },
+      button("Add line", () => { expense.lines.push({ ...DEFAULT_LINE }); changed(true); }),
+      expense.lines.length > 1 ? button("Use one line for the whole invoice", () => { expense.lines = [{ ...DEFAULT_LINE }]; changed(true); }) : null,
+      update));
+  draw();
+  return section;
 }
 
 function reviewBox(result) {
@@ -299,7 +382,12 @@ function collectReview() {
   for (const select of document.querySelectorAll("#invoice-detail select[data-rule]")) {
     if (select.value) rules[select.dataset.rule] = select.value;
   }
-  return { fields, rules };
+  const body = { fields, rules };
+  if (expense?.changed) {
+    body.lines = expense.lines;
+    if (expense.paid !== null) body.paid_in_reporting_currency = expense.paid;
+  }
+  return body;
 }
 
 async function submitReview(status) {
@@ -308,7 +396,7 @@ async function submitReview(status) {
   const body = { ...collectReview(), status, revision: state.detail.revision, learning: document.getElementById("review-tip").value };
   if (status === "confirmed") {
     const changes = [...Object.entries(body.fields).map(([key, value]) => `${key} → ${value ?? "empty"}`), ...Object.entries(body.rules).map(([key, value]) => `${key} → ${value}`)];
-    const note = changes.length ? ` Corrections: ${changes.join(", ")}.` : "";
+    const note = (changes.length ? ` Corrections: ${changes.join(", ")}.` : "") + (body.lines ? ` Expense lines: ${body.lines.length}.` : "");
     if (!(await askConfirm(`Confirm the review for ${id} in project ${project}?${note}${body.learning ? " The tip will also be saved for future checks." : ""}`, "Confirm review"))) return;
   }
   try {

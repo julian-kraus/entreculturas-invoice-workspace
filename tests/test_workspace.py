@@ -263,7 +263,7 @@ def test_project_proposal_refused_when_staff_changed_value_meanwhile(project):
     project_draft({"notes": "New notes"}),
     project_draft({"name": "Otro nombre"}),
     project_draft({"funder": "Fundación Ejemplo"}),
-    project_draft({"exchange_rate": "650"}),
+    project_draft({"exchange_rate": "0"}),                  # a rate must be above 0
     project_draft({"period_start": "01/03/2025"}),
     project_draft({"period_start": "2025-02-30"}),
     project_draft({"period_end": "28 February 2026"}),

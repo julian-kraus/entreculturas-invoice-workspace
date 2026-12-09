@@ -32,6 +32,11 @@ b. Choose the invoice type whose description fits best. Write one sentence on wh
 
 c. Read every field of that type. Copy values as written on the document, keeping the original number format and currency. Set `status` to `found`, `uncertain` (hard to read or partly guessed) or `not_found`. Never invent a value.
 
+   Every type's fields in `fields_by_type` include `expense_description`, `payment_date` and `payment_method`, unless the type defines its own:
+   - `expense_description`: a few words on what was bought or paid, in the language of the documents (for example "Material de oficina").
+   - `payment_date` and `payment_method`: from the payment proof in the bundle (receipt, bank statement, transfer order). Write the method as shown: cash, bank transfer, cheque with its number, or bank charge. Use `not_found` when the bundle has no payment proof.
+   Never convert amounts to euros and never split an invoice into expense lines; staff do that on the workspace page with the project's exchange rate.
+
 d. For each rule in `visual_rules_to_judge` that belongs to this type, decide `pass`, `fail` or `unclear`, with one sentence quoting what you saw. Use `unclear` when you cannot tell. Never pass a rule you could not see evidence for.
 
 e. Mark the evidence, only where a rule needs it: each found field that a confirmed rule of this type checks (the rule's `field`), and each visual verdict that points at something on the page (a stamp, a signature, a payment note). Other fields are read but not marked. On each page that has items:

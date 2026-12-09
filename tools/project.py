@@ -19,6 +19,7 @@ from common import (
     WorkspaceError, current_project, existing_project, invoice_files, list_projects, load_config,
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
+from expenses import effective_fields
 
 
 def project_summary(slug: str) -> dict:
@@ -40,12 +41,11 @@ def show(slug: str) -> dict:
     """Everything needed to read invoices for this project, without proposed or rejected rules."""
     config = load_config(slug)
     types = [t for t in config["invoice_types"] if t.get("enabled", True)]
-    fields_by_type: dict[str, list] = {}
-    for field in config["fields"]:
-        fields_by_type.setdefault(field["type_id"], []).append({
-            "name": field["name"], "label": field["label"], "kind": field.get("kind", "text"),
-            "required": field.get("required", False), "hint": field.get("hint", ""),
-        })
+    type_ids = dict.fromkeys([t["id"] for t in config["invoice_types"]] + [f["type_id"] for f in config["fields"]])
+    fields_by_type = {type_id: [{
+        "name": field["name"], "label": field.get("label", field["name"]), "kind": field.get("kind", "text"),
+        "required": field.get("required", False), "hint": field.get("hint", ""),
+    } for field in effective_fields(config, type_id)] for type_id in type_ids}
     rules = [
         {k: r.get(k) for k in ("id", "type_id", "name", "check", "field", "value", "severity", "description", "hint")}
         for r in config["rules"]
@@ -120,7 +120,8 @@ def create(name: str, copy_from: str | None, notes: str = "") -> str:
             {"id": f"INVOICE_{key}", "type_id": "INVOICE", "name": key, "label": label,
              "kind": kind, "hint": "", "required": False} for key, label, kind in starter_fields
         ]
-    config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": "", "notes": notes}
+    config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": "", "reporting_currency": "EUR",
+                         "exchange_rate": "", "notes": notes}
     config["learnings"] = []
     slug = _publish_project(name, config)
     log(slug, "staff", "project created", {"name": name, "copied_rules_from": copy_from, "notes": notes})

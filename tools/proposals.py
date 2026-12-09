@@ -15,7 +15,8 @@ The draft is a list of changes to existing items:
     "evidence": ["a3693-travel-fuel", "u0204-taxi"]
   },
   {
-    "kind": "project",                 # project details: period_start, period_end (YYYY-MM-DD), currency
+    "kind": "project",                 # project details: period_start, period_end (YYYY-MM-DD), currency,
+                                       # exchange_rate (local currency per 1 EUR), reporting_currency
     "target": "project",
     "changes": {"period_start": "2025-03-01", "period_end": "2026-02-28"},
     "reason": "The project information says the project runs from 1 March 2025 to 28 February 2026.",
@@ -35,13 +36,15 @@ from pathlib import Path
 from common import (
     WorkspaceError, current_project, load_config, load_json, log, now_iso, print_json, project_dir, save_json, set_dirs,
 )
+from expenses import normalize_project
 
 EDITABLE = {
     "field": ("fields.json", {"label", "hint", "required", "kind"}),
     "invoice_type": ("invoice_types.json", {"name", "description", "what_to_look_for"}),
     "rule": ("rules.json", {"name", "description", "hint", "severity", "value", "field"}),
 }
-PROJECT_KEYS = {"period_start", "period_end", "currency"}
+PROJECT_KEYS = {"period_start", "period_end", "currency", "exchange_rate", "reporting_currency"}
+TEXT_KEYS = {"currency", "exchange_rate", "reporting_currency"}
 
 
 def path(slug: str) -> Path:
@@ -66,10 +69,15 @@ def _project_problem(current: dict, changes: dict, taken: set) -> str | None:
         return f"you can change {sorted(PROJECT_KEYS)}; got {sorted(changes) or 'nothing'}."
     if taken & set(changes):
         return f"another proposal already waits for approval on {sorted(taken & set(changes))}."
-    if any(not _iso_date(changes[k]) for k in changes if k != "currency"):
+    if any(not _iso_date(changes[k]) for k in changes if k not in TEXT_KEYS):
         return "dates must be real dates written as YYYY-MM-DD."
-    if "currency" in changes and not (isinstance(changes["currency"], str) and changes["currency"].strip()):
-        return "the currency can't be empty."
+    empty = [k for k in TEXT_KEYS & set(changes) if not (isinstance(changes[k], str) and changes[k].strip())]
+    if empty:
+        return f"{sorted(empty)} can't be empty."
+    try:
+        normalize_project(changes)
+    except WorkspaceError as error:
+        return str(error)
     merged = current | changes
     if merged.get("period_start") and merged.get("period_end") and merged["period_start"] > merged["period_end"]:
         return "the project start must be on or before the project end."
@@ -84,6 +92,10 @@ def _propose_project(slug: str, draft: dict, taken: set) -> tuple[str | None, di
         return "the changes must be a set of values.", {}
     if isinstance(changes.get("currency"), str):
         changes = changes | {"currency": changes["currency"].strip()}
+    try:
+        changes = normalize_project(changes)
+    except WorkspaceError:
+        pass  # explained by _project_problem below
     current = load_json(project_dir(slug) / "project.json", {})
     problem = _project_problem(current, changes, taken)
     before = {k: current.get(k) for k in changes}
