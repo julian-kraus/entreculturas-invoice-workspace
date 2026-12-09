@@ -79,6 +79,7 @@
       "type_id": "VIAJES",
       "name": "vendor_name",
       "label": "Proveedor / Emisor",
+      "export_key": "supplier",
       "kind": "text",
       "required": true,
       "hint": "Nombre de la empresa o persona que emite el documento (hotel, aerolínea, agencia de viajes, taxi). Suele estar en la cabecera o en el membrete."
@@ -349,6 +350,7 @@
       "type_id": "EQUIPOS",
       "name": "vendor_name",
       "label": "Proveedor",
+      "export_key": "supplier",
       "kind": "text",
       "required": true,
       "hint": "Nombre o razón social del proveedor del equipo. En la cabecera de la factura."
@@ -457,6 +459,7 @@
       "type_id": "CONSUMIBLES",
       "name": "vendor_name",
       "label": "Proveedor",
+      "export_key": "supplier",
       "kind": "text",
       "required": true,
       "hint": "Nombre del proveedor de consumibles."
@@ -772,6 +775,7 @@
       "type_id": "SERV_TECNICOS",
       "name": "vendor_name",
       "label": "Proveedor del Servicio",
+      "export_key": "supplier",
       "kind": "text",
       "required": true,
       "hint": "Nombre o razón social del prestador del servicio (garaje, técnico, consultor, imprenta). En la cabecera o el sello."
@@ -907,6 +911,7 @@
       "type_id": "FUNCIONAMIENTO",
       "name": "vendor_name",
       "label": "Proveedor",
+      "export_key": "supplier",
       "kind": "text",
       "required": true,
       "hint": "Nombre del proveedor del suministro o servicio (compañía eléctrica, operador telefónico, arrendador, gasolinera, tienda)."

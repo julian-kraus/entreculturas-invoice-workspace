@@ -2,7 +2,7 @@ import {
   api, clone, confirmLeave, copyText, el, hasUnsavedChanges, notify, setSelectOptions, state, uploadFiles, uploadSummary, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
 import {
-  backToList, clearInvoices, displayInvoiceView, invalidateInvoiceRequests, loadInvoices, selectInvoice
+  backToList, clearExportPick, clearInvoices, displayInvoiceView, invalidateInvoiceRequests, loadInvoices, selectInvoice
 } from "./invoice-review.js";
 import {
   clearSetup, loadSetup, renderSetup
@@ -34,6 +34,7 @@ function updateStartingSetup() {
   document.getElementById("new-project-copy").required = source === "copy";
   file.required = source === "import";
 }
+import { loadExports as loadExportLayouts } from "./export-layouts.js";
 
 // ---------- projects ----------
 async function loadState(selected) {
@@ -59,7 +60,9 @@ async function loadState(selected) {
 async function activateProject(slug, tab) {
   document.getElementById("invoice-upload-results").replaceChildren();
   Object.assign(state, { current: slug, config: null, setupSub: null, typeFilter: "",
-    setupDirty: false, reviewDirty: false, settingsDirty: false });
+    setupDirty: false, reviewDirty: false, settingsDirty: false, exports: null, exportDraft: [], exportLayout: null,
+    exportUnsaved: new Set(), exportDirty: false, exportPreview: null,
+    exportSelection: { mode: "all", type: "", from: "", to: "" }, exportPick: new Set() });
   clearInvoices();
   clearSetup();
   const select = document.getElementById("project-select");
@@ -101,6 +104,7 @@ async function showTab(tab, force = false) {
     state.setupDirty = false;
     state.reviewDirty = false;
     state.settingsDirty = false;
+    state.exportDirty = false;
   }
   state.tab = tab;
   for (const button of document.querySelectorAll("[data-tab]")) {
@@ -124,7 +128,7 @@ async function showTab(tab, force = false) {
 async function showSettingsSub(sub, force = false) {
   const previous = state.settingsSub;
   if (!force && (sub === previous || !(await confirmLeave()))) return;
-  if (sub !== previous) state.settingsDirty = false;
+  if (sub !== previous) { state.settingsDirty = false; state.exportDirty = false; }
   state.settingsSub = sub;
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
     if (button.dataset.settingsSub === sub) button.setAttribute("aria-current", "page");
@@ -136,6 +140,7 @@ async function showSettingsSub(sub, force = false) {
   if (sub === "assistant") await loadSettings();
   if (sub === "history") await loadHistory();
   if (sub === "export") await loadExports();
+  if (sub === "sheet") await loadExportLayouts();
 }
 
 // ---------- start ----------
@@ -221,6 +226,7 @@ function wire() {
       const name = document.getElementById("new-project-name").value;
       const guidelines = [...document.getElementById("new-project-guidelines").files];
       const submit = projectSubmit;
+      const notes = document.getElementById("new-project-notes").value;
       submit.disabled = true;
       projectBusy = true;
       projectCancel.disabled = true;
@@ -230,11 +236,11 @@ function wire() {
           if (file) {
             let setup;
             try { setup = JSON.parse(await file.text()); } catch { throw new Error("The setup file could not be read."); }
-            created = await api("POST", "/api/project/import", { name, setup });
+            created = await api("POST", "/api/project/import", { name, setup, notes });
           } else {
             const startingSetup = source === "template" ? { template: true } :
               { copy_rules_from: source === "copy" ? document.getElementById("new-project-copy").value : "" };
-            created = await api("POST", "/api/project/create", { name, ...startingSetup });
+            created = await api("POST", "/api/project/create", { name, notes, ...startingSetup });
           }
           const project = created.current;
           projectInputs.hidden = true;
@@ -302,6 +308,15 @@ function wire() {
 
     } catch (error) { notify(error.message, true); }
   });
+  document.getElementById("export-selected-btn").addEventListener("click", async () => {
+    try {
+      await showTab("settings");
+      if (state.tab !== "settings") return;
+      state.exportSelection.mode = "ids";
+      await showSettingsSub("sheet");
+    } catch (error) { notify(error.message, true); }
+  });
+  document.getElementById("export-clear-btn").addEventListener("click", clearExportPick);
   const drop = document.getElementById("invoice-drop");
   const input = document.getElementById("invoice-upload");
   drop.addEventListener("click", () => input.click());

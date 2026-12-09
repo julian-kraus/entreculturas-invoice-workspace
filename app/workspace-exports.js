@@ -1,5 +1,5 @@
 import { api, button, copyText, el, notify, projectUrl, state, when } from "./workspace.js";
-import { describeHistory, historyRow, loadProjectHistory } from "./workspace-tools.js";
+import { historyDetails, historyRow, loadProjectHistory } from "./workspace-tools.js";
 
 const invoiceSelections = new Map();
 const historySelections = new Map();
@@ -126,9 +126,9 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
       finish?.();
       void copyText(resultsText(data.results), "Invoice results copied.");
     }));
-  if (confirmedRow && data.confirmed_row) actions.append(button("Copy confirmed row", () => {
-    const line = data.confirmed_row.map(value => String(value ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
-    void copyText(line, "Confirmed row copied in workbook column order.");
+  const several = state.selected === id && (state.detail?.expense_lines || []).length > 1;
+  if (confirmedRow && data.confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () => {
+    copyConfirmedRows(id, project, data.confirmed_row).catch(error => notify(error.message, true));
   }));
   if (confirmedRow && data.register_row) actions.append(button("Copy register row", () => {
     const line = data.register_row.map(value => String(value ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
@@ -137,6 +137,20 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
   container.replaceChildren(actions);
   if (!data.marked_pdf_url) container.append(exportMessage("This invoice has no marked PDF."));
   if (confirmedRow && !data.confirmed_row) container.append(exportMessage("Confirm the invoice review to copy its spreadsheet row."));
+}
+
+// The invoice's rows in the column order of the layout last chosen under Settings → Funder sheet.
+async function copyConfirmedRows(id, project, fallback) {
+  const { layouts } = await api("GET", "/api/exports", undefined, project);
+  const saved = localStorage.getItem(`export-layout:${project}`);
+  const layout = layouts.find(l => l.id === saved) || layouts[0];
+  if (!layout) {
+    await copyText(fallback.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"), "Confirmed row copied in workbook column order.");
+    return;
+  }
+  const query = new URLSearchParams({ layout: layout.id, invoices: id });
+  const data = await api("GET", `/api/exports/rows?${query}`, undefined, project);
+  await copyText(data.tsv_rows_only, `Copied in the column order of “${layout.name}”.`);
 }
 
 export function openInvoiceExport(trigger) {
@@ -208,7 +222,7 @@ function historyExportOptions(entries, project) {
   historySelections.set(project, selected);
   const download = button("Download selected entries", () => {
     const text = keyedEntries.filter(({ key }) => selected.has(key)).map(({ entry }) =>
-      [`${when(entry.at)} · ${entry.action} · ${entry.who}`, ...describeHistory(entry.detail)].join("\n"));
+      [`${when(entry.at)} · ${entry.action} · ${entry.who}`, ...historyDetails(entry)].join("\n"));
     downloadText([`Project history · ${project}`, ...text].join("\n\n") + "\n", "text/plain;charset=utf-8", `${project}-history.txt`);
   });
   const updateDownload = () => {

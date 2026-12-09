@@ -30,6 +30,10 @@
     <h2 id="new-project-title">New project</h2>
     <div id="new-project-inputs">
     <label>Name <input id="new-project-name" required></label>
+    <label>Project information (optional)
+      <textarea id="new-project-notes" rows="5" aria-describedby="new-project-notes-hint"></textarea>
+    </label>
+    <p class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file or use the template, what you write here replaces the project information in the file.</p>
     <fieldset class="starting-setup">
       <legend>Starting setup</legend>
       <label><input type="radio" name="starting-setup" value="standard" checked>
@@ -79,6 +83,10 @@
       <div class="section-head"><div><h2 class="page-title">Invoices</h2><p id="invoice-count" class="muted" role="status" aria-live="polite"></p></div></div>
       <button type="button" class="drop" id="invoice-drop"><b>Add invoices</b><span>Choose PDFs or photos, or drop them here</span></button>
       <input type="file" id="invoice-upload" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden>
+      <div class="toolbar export-pick" id="export-pick-bar" hidden>
+        <button type="button" class="primary" id="export-selected-btn">Export selected</button>
+        <button type="button" class="ghost" id="export-clear-btn">Clear selection</button>
+      </div>
       <div id="invoice-upload-results"></div>
       <div id="invoice-rules-status"></div>
       <div id="invoice-list"></div>
@@ -103,6 +111,7 @@
     <div class="section-head"><h2 class="page-title">Settings</h2></div>
     <nav class="subtabs" aria-label="Settings sections">
       <button type="button" data-settings-sub="export" aria-controls="panel-export" aria-current="page">Export</button>
+      <button type="button" data-settings-sub="sheet" aria-controls="panel-export-layouts">Funder sheet</button>
       <button type="button" data-settings-sub="history" aria-controls="panel-history">History</button>
       <button type="button" data-settings-sub="assistant" aria-controls="panel-assistant-settings">Assistant settings</button>
     </nav>
@@ -110,6 +119,7 @@
       <h3 id="export-title">Export</h3>
       <div id="export-body"></div>
     </section>
+    <section id="panel-export-layouts" data-settings-panel="sheet" aria-labelledby="export-layouts-title" hidden></section>
     <section id="panel-history" data-settings-panel="history" aria-labelledby="history-title" hidden>
       <h3 id="history-title">History</h3>
       <div id="history-body"></div>
@@ -133,6 +143,8 @@
     <h3>Use the workspace</h3>
     <p>Use <b>Invoices</b> to add invoices, review findings and correct results. Choose an outcome at the top of a rule finding and enter your reason, or use <b>Edit reason</b> to explain the existing decision. On a checked invoice, <b>Export</b> offers the marked PDF, CSV and copyable results.</p>
     <p>Under <b>Project setup</b>, add funder guidelines in <b>Project details</b>, review proposals in the <b>Inbox</b> and edit descriptions and rules. After confirming reviews, use <b>Tips from corrections → Copy improvement request</b> to ask the assistant for suggestions. In <b>Settings → Export</b>, you can also download workbooks, setup files and selected history entries, or copy a confirmed spreadsheet row. Open <b>History</b> to see project activity or <b>Assistant settings</b> to choose models.</p>
+    <h3>Export for the funder's sheet</h3>
+    <p>Under <b>Settings → Funder sheet</b>, choose the columns of your funder's justification sheet in their order, then <b>Copy table</b> or <b>Copy rows only</b> and paste into the sheet. Only invoices with a confirmed review are exported. To export a few invoices, tick them in the invoice list and choose <b>Export selected</b>.</p>
     <h3>First-time setup</h3>
     <ol>
       <li>Sign in to Claude Code or Codex on this computer.</li>

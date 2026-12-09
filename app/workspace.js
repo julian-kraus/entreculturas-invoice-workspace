@@ -19,6 +19,15 @@ export const state = {
   settingsSaving: false,
   typeFilter: "",
   editRule: null,
+  exports: null,
+  exportTypes: [],
+  exportDraft: [],
+  exportLayout: null,
+  exportUnsaved: new Set(),
+  exportDirty: false,
+  exportPreview: null,
+  exportSelection: { mode: "all", type: "", from: "", to: "" },
+  exportPick: new Set(),
 };
 
 // ---------- helpers ----------
@@ -139,7 +148,7 @@ export function askConfirm(message, yesLabel = "Leave without saving") {
 }
 
 export function hasUnsavedChanges() {
-  return state.setupDirty || state.inboxBusy || state.reviewDirty || state.settingsDirty;
+  return state.setupDirty || state.inboxBusy || state.reviewDirty || state.settingsDirty || state.exportDirty;
 }
 
 export async function confirmLeave() {

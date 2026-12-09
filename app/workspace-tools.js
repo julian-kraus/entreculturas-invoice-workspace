@@ -3,20 +3,30 @@ import {
 } from "./workspace.js";
 
 // ---------- history ----------
-export function describeHistory(value, label = "") {
+const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "local currency", reporting_currency: "reporting currency", exchange_rate: "exchange rate" };
+
+const projectEntry = (entry) => entry.action.startsWith("project ") ||
+  (entry.action.startsWith("proposal ") && entry.detail?.what === "Project details");
+
+// Detail lines for a history entry, with plain names for project detail keys.
+export function historyDetails(entry) {
+  return describeHistory(entry.detail || {}, projectEntry(entry) ? HISTORY_NAMES : {});
+}
+
+export function describeHistory(value, names = {}, label = "", key = "") {
   if (Array.isArray(value)) {
-    return value.flatMap((item) => describeHistory(item, label));
+    return value.flatMap((item) => describeHistory(item, names, label, key));
   }
   if (value && typeof value === "object") {
     return Object.entries(value).flatMap(([key, item]) =>
-      describeHistory(item, [label, key.replaceAll("_", " ")].filter(Boolean).join(" · ")));
+      describeHistory(item, names, [label, names[key] || key.replaceAll("_", " ")].filter(Boolean).join(" · "), key));
   }
-  const text = value === null || value === "" ? "(empty)" : String(value);
+  const text = value === null || value === "" ? "(empty)" : key === "what" && names[value] ? names[value] : String(value);
   return [label ? `${label}: ${text}` : text];
 }
 
 export function historyRow(entry, checkbox) {
-  const details = describeHistory(entry.detail || {});
+  const details = historyDetails(entry);
   const title = [el("b", { text: entry.action }), ` · ${when(entry.at)} · ${entry.who}`];
   return el("li", {}, checkbox ? el("label", {}, checkbox, " ", title) : el("span", {}, title),
     details.length ? el("details", {}, el("summary", { text: "Details" }),

@@ -258,7 +258,7 @@ def test_bundled_template_creates_named_project_with_extraction_fields(api):
     assert template["project"]["name"] == "Template project"
     result = api("/api/project/create", {"name": "Our grant", "template": True})
     config = api(f"/api/config?project={result['current']}")
-    assert config["project"] == template["project"] | {"name": "Our grant"}
+    assert config["project"] == {"notes": ""} | template["project"] | {"name": "Our grant"}
     assert config["fields"] == template["fields"]
     assert config["invoice_types"] == template["invoice_types"]
     assert config["rules"] == template["rules"]
@@ -360,3 +360,487 @@ sys.exit(rules.main())
         assert decision.result()["results"][0]["item"]["status"] == "confirmed"
     rules = api("/api/config?project=alpha")["rules"]
     assert [(r["name"], r["status"]) for r in rules] == [("Existing", "confirmed"), ("New proposal", "proposed")]
+
+
+# -- #1 project information (free-text notes) ----------------------------------
+
+NOTES = ("Project runs from 1 March 2025 to 28 February 2026.\n"
+         "Exchange rate agreed with the funder: 1 EUR = 650 XAF.\n"
+         "Implementing partner: Proveedor Ejemplo SL.")
+
+
+def history_entries(slug, action):
+    return [entry for entry in common.read_history(slug) if entry["action"] == action]
+
+
+def project_file(slug):
+    return common.PROJECTS / slug / "project.json"
+
+
+def test_create_with_notes_stores_shows_and_logs_them(workspace):
+    slug = project.create("Asociación Ejemplo Sur", None, notes=f"  {NOTES}\n\n")
+    assert common.load_json(project_file(slug))["notes"] == NOTES
+    assert project.show(slug)["project"]["notes"] == NOTES
+    created = history_entries(slug, "project created")
+    assert created and created[0]["detail"]["notes"] == NOTES
+
+
+def test_create_without_notes_defaults_to_empty_text(workspace):
+    slug = project.create("Asociación Ejemplo Sur", None)
+    assert common.load_json(project_file(slug))["notes"] == ""
+    assert project.show(slug)["project"]["notes"] == ""
+
+
+def test_cli_create_accepts_notes(workspace, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["project.py", "create", "Asociación Ejemplo Sur", "--notes", NOTES])
+    assert project.main() == 0
+    slug = json.loads(capsys.readouterr().out)["created"]
+    assert common.load_json(project_file(slug))["notes"] == NOTES
+    monkeypatch.setattr(sys, "argv", ["project.py", "show"])
+    assert project.main() == 0
+    assert json.loads(capsys.readouterr().out)["project"]["notes"] == NOTES
+
+
+def test_api_create_and_import_store_notes(api):
+    created = api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": NOTES})["current"]
+    assert api(f"/api/config?project={created}")["project"]["notes"] == NOTES
+    setup = api(f"/api/export/setup.json?project={created}")
+    assert setup["format"] == "invoice-workspace-setup/1"
+    assert setup["project"]["notes"] == NOTES
+    copy = api("/api/project/import", {"name": "Copia Ejemplo", "setup": setup})["current"]
+    assert api(f"/api/config?project={copy}")["project"]["notes"] == NOTES
+    override = api("/api/project/import", {"name": "Copia Nueva", "setup": setup, "notes": "Budget: 10000 EUR."})["current"]
+    assert api(f"/api/config?project={override}")["project"]["notes"] == "Budget: 10000 EUR."
+    blank = api("/api/project/import", {"name": "Copia Vacia", "setup": setup, "notes": "   "})["current"]
+    assert api(f"/api/config?project={blank}")["project"]["notes"] == NOTES
+
+
+@pytest.mark.parametrize("notes", [123, ["a list"], {"text": "x"}, True])
+def test_api_rejects_non_string_notes(api, notes):
+    with pytest.raises(HTTPError, match="400"):
+        api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": notes})
+    assert not (common.PROJECTS / "asociacion-ejemplo-sur").exists()
+    slug = project.create("Base Ejemplo", None)
+    setup = project.export_setup(slug)
+    with pytest.raises(HTTPError, match="400"):
+        api("/api/project/import", {"name": "Copia Ejemplo", "setup": setup, "notes": notes})
+    assert not (common.PROJECTS / "copia-ejemplo").exists()
+    current = common.load_json(project_file(slug))
+    with pytest.raises(HTTPError, match="400"):
+        api(f"/api/config/project?project={slug}", {"value": current | {"notes": notes}}, method="PUT")
+    assert common.load_json(project_file(slug)) == current
+
+
+def test_project_setup_notes_edit_is_logged_with_before_and_after(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": NOTES})["current"]
+    details = api(f"/api/config?project={slug}")["project"]
+    edited = NOTES + "\nPartner budget: 5000 EUR."
+    api(f"/api/config/project?project={slug}", {"value": details | {"notes": edited}}, method="PUT")
+    assert api(f"/api/config?project={slug}")["project"]["notes"] == edited
+    entries = history_entries(slug, "project edited")
+    assert entries
+    assert {"what": "notes", "before": NOTES, "after": edited} in entries[0]["detail"]["changed"]
+
+
+def test_setup_export_import_round_trip_keeps_notes(workspace):
+    slug = project.create("Asociación Ejemplo Sur", None, notes=NOTES)
+    setup = project.export_setup(slug)
+    assert project.SETUP_FORMAT == "invoice-workspace-setup/1"
+    assert setup["format"] == project.SETUP_FORMAT
+    assert setup["project"]["notes"] == NOTES
+    setup = json.loads(json.dumps(setup))  # as written to and read from a file
+    copy = project.import_setup("Copia Ejemplo", setup)
+    assert project.show(copy)["project"]["notes"] == NOTES
+    assert project.export_setup(copy)["project"]["notes"] == NOTES
+
+
+def test_import_notes_argument_overrides_file_notes_and_blank_keeps_them(workspace):
+    setup = project.export_setup(project.create("Asociación Ejemplo Sur", None, notes=NOTES))
+    replaced = project.import_setup("Copia Nueva", setup, notes="  Period: 2025-04-01 to 2026-03-31.  ")
+    assert project.show(replaced)["project"]["notes"] == "Period: 2025-04-01 to 2026-03-31."
+    kept = project.import_setup("Copia Vacia", setup, notes="  ")
+    assert project.show(kept)["project"]["notes"] == NOTES
+    default = project.import_setup("Copia Normal", setup)
+    assert project.show(default)["project"]["notes"] == NOTES
+
+
+def test_import_refuses_non_string_notes_in_setup_file(workspace):
+    setup = project.export_setup(project.create("Asociación Ejemplo Sur", None))
+    setup["project"]["notes"] = ["not", "text"]
+    with pytest.raises(common.WorkspaceError):
+        project.import_setup("Copia Ejemplo", setup)
+    assert not (common.PROJECTS / "copia-ejemplo").exists()
+
+
+def test_old_project_without_notes_is_read_as_empty_and_not_rewritten(api):
+    slug = project.create("Asociación Ejemplo Sur", None)
+    old = {"name": "Asociación Ejemplo Sur", "funder": "Fundación Ejemplo", "period_start": "2025-01-01",
+           "period_end": "2025-12-31", "currency": "EUR"}
+    common.save_json(project_file(slug), old)
+    raw = project_file(slug).read_bytes()
+    assert project.show(slug)["project"]["notes"] == ""
+    assert project.export_setup(slug)["project"]["notes"] == ""
+    assert project.project_summary(slug)["name"] == "Asociación Ejemplo Sur"
+    api(f"/api/config?project={slug}")
+    api("/api/state")
+    assert project_file(slug).read_bytes() == raw
+
+
+def test_old_setup_file_without_notes_still_imports(workspace):
+    setup = project.export_setup(project.create("Asociación Ejemplo Sur", None))
+    setup["project"].pop("notes", None)
+    slug = project.import_setup("Copia Antigua", setup)
+    assert project.show(slug)["project"]["notes"] == ""
+    assert common.load_json(common.PROJECTS / slug / "rules.json") == setup["rules"]
+
+
+def test_example_template_still_imports(workspace):
+    setup = json.loads((ROOT / "templates" / "example-aexcid.json").read_text(encoding="utf-8"))
+    assert setup["format"] == project.SETUP_FORMAT
+    slug = project.import_setup("Plantilla Ejemplo", setup)
+    config = common.load_config(slug)
+    for key in ("invoice_types", "fields", "rules", "learnings"):
+        assert config[key] == setup.get(key, [])
+    assert config["project"]["period_start"] == setup["project"]["period_start"]
+    assert project.show(slug)["project"]["notes"] == setup["project"].get("notes", "")
+
+
+# -- #2 project detail proposals through the API --------------------------------
+
+def test_api_lists_and_approves_project_detail_proposals(api):
+    import proposals
+
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": NOTES})["current"]
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project",
+                                    "changes": {"period_start": "2025-03-01", "period_end": "2026-02-28"},
+                                    "reason": "The project information states the project period.",
+                                    "evidence": ["Project information"]}])
+    waiting = api(f"/api/proposals?project={slug}")["changes"]
+    assert [p["id"] for p in waiting] == ids
+    assert waiting[0]["kind"] == "project" and waiting[0]["target_name"] == "Project details"
+    assert waiting[0]["before"] == {"period_start": "", "period_end": ""}
+    assert api(f"/api/config?project={slug}")["project"]["period_start"] == ""
+    decided = api(f"/api/proposals/{ids[0]}?project={slug}", {"approve": True})
+    assert decided["status"] == "approved"
+    details = api(f"/api/config?project={slug}")["project"]
+    assert (details["period_start"], details["period_end"]) == ("2025-03-01", "2026-02-28")
+    assert details["notes"] == NOTES
+    assert api(f"/api/proposals?project={slug}")["changes"] == []
+
+
+def test_api_rejects_project_detail_proposal_without_changing_project(api):
+    import proposals
+
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": NOTES})["current"]
+    before = common.load_json(project_file(slug))
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"currency": "XAF"},
+                                    "reason": "The project information names the currency.",
+                                    "evidence": ["Project information"]}])
+    decided = api(f"/api/proposals/{ids[0]}?project={slug}", {"approve": False})
+    assert decided["status"] == "rejected"
+    assert common.load_json(project_file(slug)) == before
+
+
+# -- #3 exchange rate, export keys and expense lines -----------------------------
+
+RATE = "655.957"
+
+
+def fields_file(slug):
+    return common.PROJECTS / slug / "fields.json"
+
+
+def keys_of(listing, key):
+    """Names from either a {name: label} mapping or a list of {key: ..., label: ...} items."""
+    if isinstance(listing, dict):
+        return set(listing)
+    return {item[key] if isinstance(item, dict) else item for item in listing}
+
+
+def test_new_project_has_reporting_currency_and_empty_rate(workspace):
+    slug = project.create("Asociación Ejemplo Sur", None)
+    details = common.load_json(project_file(slug))
+    assert details["reporting_currency"] == "EUR"
+    assert details["exchange_rate"] == ""
+    assert not any("export_key" in f and f["export_key"] not in ("", None) and f["export_key"] != f["name"]
+                   and f["name"] != "total_amount" for f in common.load_json(fields_file(slug)))
+
+
+def test_project_rate_is_normalized_and_logged(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    details = api(f"/api/config?project={slug}")["project"]
+    api(f"/api/config/project?project={slug}",
+        {"value": details | {"exchange_rate": "655,957", "reporting_currency": "eur"}}, method="PUT")
+    saved = common.load_json(project_file(slug))
+    assert saved["exchange_rate"] == RATE
+    assert saved["reporting_currency"] == "EUR"
+    entries = history_entries(slug, "project edited")
+    assert entries
+    assert {"what": "exchange_rate", "before": "", "after": RATE} in entries[0]["detail"]["changed"]
+
+
+@pytest.mark.parametrize("rate", ["0", "0,000", "-655,957", "abc"])
+def test_bad_project_rate_is_refused_and_file_unchanged(api, rate):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    current = common.load_json(project_file(slug))
+    raw = project_file(slug).read_bytes()
+    with pytest.raises(HTTPError, match="400"):
+        api(f"/api/config/project?project={slug}", {"value": current | {"exchange_rate": rate}}, method="PUT")
+    assert project_file(slug).read_bytes() == raw
+    assert not history_entries(slug, "project edited")
+
+
+def test_duplicate_export_key_in_one_type_is_refused(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    fields = api(f"/api/config?project={slug}")["fields"]
+    raw = fields_file(slug).read_bytes()
+    duplicated = [f | {"export_key": "supplier"} if f["name"] in ("supplier", "invoice_number") else f for f in fields]
+    with pytest.raises(HTTPError, match="400"):
+        api(f"/api/config/fields?project={slug}", {"value": duplicated}, method="PUT")
+    assert fields_file(slug).read_bytes() == raw
+    other_type = fields + [{"id": "OTHER_vendor", "type_id": "OTHER", "name": "vendor_name", "label": "Proveedor",
+                            "kind": "text", "hint": "", "required": False, "export_key": "supplier"},
+                           {"id": "OTHER_total", "type_id": "OTHER", "name": "total_amount", "label": "Total",
+                            "kind": "amount", "hint": "", "required": False, "export_key": ""}]
+    api(f"/api/config/fields?project={slug}", {"value": other_type}, method="PUT")
+    saved = {f["id"]: f for f in common.load_json(fields_file(slug))}
+    assert saved["OTHER_vendor"]["export_key"] == "supplier"
+    assert saved["OTHER_total"]["export_key"] == ""
+
+
+def test_config_lists_export_keys_and_standard_fields_without_writing_them(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    raw = fields_file(slug).read_bytes()
+    config = api(f"/api/config?project={slug}")
+    assert keys_of(config["export_keys"], "key") == {
+        "supplier", "invoice_number", "invoice_date", "total_local", "currency", "description",
+        "payment_date", "payment_method"}
+    if isinstance(config["export_keys"], list):
+        assert all(isinstance(item, dict) and item.get("label") for item in config["export_keys"])
+    assert {"expense_description", "payment_date", "payment_method"} <= keys_of(config["standard_fields"], "name")
+    assert fields_file(slug).read_bytes() == raw
+
+
+def checked_invoice(api, slug, total="1.311.914", currency="XAF"):
+    api(f"/api/invoices/upload?project={slug}", image_upload("Factura.png"))
+    draft = {"type_id": "INVOICE", "fields": {
+        "supplier": {"value": "Proveedor Ejemplo SL", "status": "found"},
+        "total_amount": {"value": total, "status": "found"},
+        "currency": {"value": currency, "status": "found"}}}
+    results.save(slug, "factura", draft)
+
+
+def test_lines_preview_computes_and_writes_nothing(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    details = api(f"/api/config?project={slug}")["project"]
+    api(f"/api/config/project?project={slug}", {"value": details | {"exchange_rate": RATE}}, method="PUT")
+    checked_invoice(api, slug)
+    path = common.result_path(slug, "factura")
+    raw = path.read_bytes()
+    history = (common.PROJECTS / slug / "history.jsonl").read_bytes()
+    body = {"lines": [{"description": "Salario coordinadora", "amount": None, "percent": "50", "funder_percent": "100"},
+                      {"description": "Salario técnico", "amount": "655.957", "percent": "100", "funder_percent": "75"}],
+            "paid_in_reporting_currency": False}
+    preview = api(f"/api/result/factura/lines-preview?project={slug}", body)
+    lines = preview["lines"]
+    assert [line["line"] for line in lines] == [1, 2]
+    text = json.dumps(preview)
+    assert "1000.00" in text and "750.00" in text and "250.00" in text
+    assert path.read_bytes() == raw
+    assert (common.PROJECTS / slug / "history.jsonl").read_bytes() == history
+    with pytest.raises(HTTPError, match="400"):
+        api(f"/api/result/factura/lines-preview?project={slug}",
+            {"lines": [{"description": None, "amount": None, "percent": "150", "funder_percent": None}]})
+    assert path.read_bytes() == raw
+
+
+def api_error(call):
+    with pytest.raises(HTTPError) as caught:
+        call()
+    assert caught.value.code == 400
+    return json.loads(caught.value.read())["error"]
+
+
+def test_split_that_counts_the_invoice_twice_is_refused_on_save_and_preview(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    details = api(f"/api/config?project={slug}")["project"]
+    api(f"/api/config/project?project={slug}", {"value": details | {"exchange_rate": RATE}}, method="PUT")
+    checked_invoice(api, slug)
+    path = common.result_path(slug, "factura")
+    raw = path.read_bytes()
+    view = api(f"/api/result/factura?project={slug}")
+    no_amounts = [{"description": "Salario coordinadora", "amount": None, "percent": "60", "funder_percent": None},
+                  {"description": "Salario técnico", "amount": None, "percent": "50", "funder_percent": None}]
+    too_much = [{"description": "Salario coordinadora", "amount": "800.000", "percent": "100", "funder_percent": None},
+                {"description": "Salario técnico", "amount": "600.000", "percent": "100", "funder_percent": None}]
+    for lines, wording in ((no_amounts, "more than 100%"), (too_much, "more than the invoice total")):
+        preview_error = api_error(lambda: api(f"/api/result/factura/lines-preview?project={slug}", {"lines": lines}))
+        save_error = api_error(lambda: api(f"/api/result/factura/review?project={slug}",
+                                           {"status": "draft", "revision": view["revision"], "lines": lines}))
+        assert wording in preview_error
+        assert save_error == preview_error
+    assert path.read_bytes() == raw
+    # A reviewer correction of the invoice total is taken into account.
+    api(f"/api/result/factura/review?project={slug}", {"status": "draft", "revision": view["revision"],
+                                                       "fields": {"total_amount": "1.400.000"}, "lines": too_much})
+    assert len(api(f"/api/result/factura?project={slug}")["expense_lines"]) == 2
+
+
+def test_config_sends_default_export_keys(api):
+    import expenses
+
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    assert api(f"/api/config?project={slug}")["default_export_keys"] == expenses.DEFAULT_EXPORT_KEYS
+
+
+def test_project_proposal_accepts_exchange_rate_as_a_number(workspace):
+    import proposals
+
+    slug = project.create("Asociación Ejemplo Sur", None)
+    for number in (655.957, 655):
+        assert proposals._project_problem({}, {"exchange_rate": number}, set()) is None
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": 655.957},
+                                    "reason": "The project information states the exchange rate.",
+                                    "evidence": ["Project information"]}])
+    proposals.decide(slug, ids[0], True)
+    assert common.load_json(project_file(slug))["exchange_rate"] == RATE
+    with pytest.raises(common.WorkspaceError, match="above 0"):
+        proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": 0},
+                                  "reason": "Test.", "evidence": []}])
+    with pytest.raises(common.WorkspaceError, match="can't be empty"):
+        proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": " "},
+                                  "reason": "Test.", "evidence": []}])
+
+
+def test_api_review_saves_lines(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    checked_invoice(api, slug, total="1.250,00", currency="EUR")
+    view = api(f"/api/result/factura?project={slug}")
+    assert len(view["expense_lines"]) == 1
+    body = {"status": "confirmed", "revision": view["revision"],
+            "lines": [{"description": "Billete de avión", "amount": None, "percent": "60", "funder_percent": "100"}]}
+    api(f"/api/result/factura/review?project={slug}", body)
+    review = common.load_json(common.result_path(slug, "factura"))["review"]
+    assert review["lines"] == [{"description": "Billete de avión", "amount": None, "percent": "60",
+                                "funder_percent": "100"}]
+    assert "750.00" in json.dumps(api(f"/api/result/factura?project={slug}")["expense_lines"])
+
+
+def test_project_proposals_accept_exchange_rate_and_reporting_currency(api):
+    import proposals
+
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur", "notes": NOTES})["current"]
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project",
+                                    "changes": {"exchange_rate": RATE, "reporting_currency": "EUR"},
+                                    "reason": "The project information states the exchange rate.",
+                                    "evidence": ["Project information"]}])
+    waiting = api(f"/api/proposals?project={slug}")["changes"]
+    assert waiting[0]["after"]["exchange_rate"] == RATE
+    api(f"/api/proposals/{ids[0]}?project={slug}", {"approve": True})
+    assert common.load_json(project_file(slug))["exchange_rate"] == RATE
+    for bad in ("0", "-1", "abc"):
+        with pytest.raises(common.WorkspaceError):
+            proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": bad},
+                                      "reason": "Test.", "evidence": []}])
+
+
+def test_project_proposal_normalizes_decimal_comma_rate(workspace):
+    import proposals
+
+    slug = project.create("Asociación Ejemplo Sur", None)
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": "655,957"},
+                                    "reason": "The project information states the exchange rate.",
+                                    "evidence": ["Project information"]}])
+    proposals.decide(slug, ids[0], True)
+    assert common.load_json(project_file(slug))["exchange_rate"] == RATE
+
+
+def test_old_project_fields_and_results_load_unchanged(api):
+    import expenses
+
+    slug = project.create("Asociación Ejemplo Sur", None)
+    old_project = {"name": "Asociación Ejemplo Sur", "funder": "Fundación Ejemplo", "period_start": "2025-01-01",
+                   "period_end": "2025-12-31", "currency": "XAF"}
+    old_fields = [{"id": "F1", "type_id": "INVOICE", "name": "supplier", "label": "Supplier", "kind": "text"},
+                  {"id": "F2", "type_id": "INVOICE", "name": "total_amount", "label": "Total", "kind": "amount"},
+                  {"id": "F3", "type_id": "INVOICE", "name": "currency", "label": "Currency", "kind": "text"}]
+    common.save_json(project_file(slug), old_project)
+    common.save_json(fields_file(slug), old_fields)
+    folder, records = common.project_dir(slug) / "invoices", common.project_dir(slug) / "results"
+    Image.new("RGB", (90, 120), "white").save(folder / "factura.png")
+    old_result = {"invoice": "factura", "type_id": "INVOICE", "status": "passes", "rule_results": [], "visual": {},
+                  "fields": {"supplier": {"value": "Proveedor Ejemplo SL", "status": "found"},
+                             "total_amount": {"value": "1.250,00", "status": "found"},
+                             "currency": {"value": "€", "status": "found"}},
+                  "review": {"status": "confirmed", "fields": {}, "rules": {}}}
+    common.save_json(records / "factura.json", old_result)
+    files = [project_file(slug), fields_file(slug), records / "factura.json"]
+    raw = [f.read_bytes() for f in files]
+    config = api(f"/api/config?project={slug}")
+    assert config["fields"] == old_fields
+    view = api(f"/api/result/factura?project={slug}")
+    assert len(view["expense_lines"]) == 1 and "1250.00" in json.dumps(view["expense_lines"])
+    api("/api/state")
+    project.show(slug)
+    assert expenses.export_map(common.load_config(slug), "INVOICE")["supplier"] == "supplier"
+    assert [f.read_bytes() for f in files] == raw
+
+
+def test_example_template_export_keys_are_valid_and_unique_per_type(workspace):
+    import expenses
+
+    setup = json.loads((ROOT / "templates" / "example-aexcid.json").read_text(encoding="utf-8"))
+    slug = project.import_setup("Plantilla Ejemplo", setup)
+    config = common.load_config(slug)
+    allowed = set(expenses.EXPORT_KEYS)
+    for type_ in config["invoice_types"]:
+        own = [f for f in config["fields"] if f["type_id"] == type_["id"]]
+        explicit = [f["export_key"] for f in own if f.get("export_key")]
+        assert set(explicit) <= allowed, type_["id"]
+        assert len(explicit) == len(set(explicit)), type_["id"]
+        mapping = expenses.export_map(config, type_["id"])
+        assert set(mapping) <= allowed
+        names = {f["name"] for f in expenses.effective_fields(config, type_["id"])}
+        assert set(mapping.values()) <= names
+        assert len(set(mapping.values())) == len(mapping), type_["id"]
+        if any(f["name"] == "vendor_name" for f in own):
+            assert mapping["supplier"] == "vendor_name", type_["id"]
+
+
+def test_setup_export_import_keeps_export_keys_and_rate(workspace):
+    import expenses
+
+    slug = project.create("Asociación Ejemplo Sur", None)
+    details = common.load_json(project_file(slug))
+    common.save_json(project_file(slug), details | {"exchange_rate": RATE, "reporting_currency": "EUR"})
+    fields = common.load_json(fields_file(slug))
+    fields = [f | {"export_key": ""} if f["name"] == "currency" else f for f in fields]
+    fields.append({"id": "INVOICE_vendor", "type_id": "INVOICE", "name": "vendor_name", "label": "Proveedor",
+                   "kind": "text", "hint": "", "required": False, "export_key": "supplier"})
+    fields = [f for f in fields if f["name"] != "supplier"]
+    common.save_json(fields_file(slug), fields)
+    setup = json.loads(json.dumps(project.export_setup(slug)))
+    assert setup["format"] == "invoice-workspace-setup/1"
+    assert setup["project"]["exchange_rate"] == RATE
+    assert setup["project"]["reporting_currency"] == "EUR"
+    copy = project.import_setup("Copia Ejemplo", setup)
+    config = common.load_config(copy)
+    assert config["project"]["exchange_rate"] == RATE
+    assert config["fields"] == fields
+    mapping = expenses.export_map(config, "INVOICE")
+    assert mapping["supplier"] == "vendor_name"
+    assert "currency" not in mapping
+
+
+def test_old_setup_without_new_keys_imports(workspace):
+    import expenses
+
+    setup = project.export_setup(project.create("Asociación Ejemplo Sur", None))
+    for key in ("exchange_rate", "reporting_currency"):
+        setup["project"].pop(key, None)
+    for field in setup["fields"]:
+        field.pop("export_key", None)
+    copy = project.import_setup("Copia Antigua", setup)
+    config = common.load_config(copy)
+    assert config["fields"] == setup["fields"]
+    assert expenses.export_map(config, "INVOICE")["total_local"] == "total_amount"

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from datetime import date
+from decimal import Decimal, InvalidOperation
 
 MONTHS = {
     "jan": 1, "janv": 1, "janvier": 1, "january": 1, "enero": 1, "ene": 1,
@@ -27,15 +28,29 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
-def parse_amount(value) -> float | None:
-    """Read 30.000, 30 000, 1.234,56, 1,234.56 or 30000 FCFA as a number."""
-    if value is None:
+def _number_text(value) -> str | None:
+    """Digits, separators and sign of a value, or None when it holds no number."""
+    if value is None or isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = re.sub(r"[^\d,.\-]", "", str(value).replace(" ", " ").replace(" ", ""))
-    if not re.search(r"\d", text):
+    if isinstance(value, (int, float, Decimal)):
+        return str(value)
+    text = re.sub(r"[^\d,.\-]", "", str(value).replace("\u00a0", "").replace(" ", ""))
+    return text if re.search(r"\d", text) else None
+
+
+def _to_decimal(text: str) -> Decimal | None:
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
         return None
+    return number if number.is_finite() else None
+
+
+def parse_decimal(value) -> Decimal | None:
+    """Read 30.000, 30 000, 1.234,56, 1,234.56 or 30000 FCFA as an exact number."""
+    text = _number_text(value)
+    if text is None or isinstance(value, (int, float, Decimal)):
+        return None if text is None else _to_decimal(text)
     if "," in text and "." in text:
         decimal = "," if text.rfind(",") > text.rfind(".") else "."
         thousands = "." if decimal == "," else ","
@@ -47,10 +62,34 @@ def parse_amount(value) -> float | None:
             text = text.replace(sep, "")
         else:
             text = text.replace(sep, ".")
-    try:
-        return float(text)
-    except ValueError:
+    return _to_decimal(text)
+
+
+def parse_amount(value) -> float | None:
+    """Read 30.000, 30 000, 1.234,56, 1,234.56 or 30000 FCFA as a number."""
+    number = parse_decimal(value)
+    return None if number is None else float(number)
+
+
+def parse_rate(value) -> Decimal | None:
+    """Read an exchange rate or percentage: a single separator is always the decimal one (655,957)."""
+    text = _number_text(value)
+    if text is None:
         return None
+    seps = [c for c in text if c in ",."]
+    if len(set(seps)) == 1 and len(seps) == 1:
+        return _to_decimal(text.replace(",", "."))
+    return parse_decimal(value)
+
+
+def parse_percent(value) -> Decimal | None:
+    """Read 40, 33,33 or 33,33 % as a number of percent."""
+    return parse_rate(value)
+
+
+def canonical(number: Decimal | None) -> str | None:
+    """A Decimal as a plain string with a dot, as stored in the files."""
+    return None if number is None else format(number, "f")
 
 
 def parse_date(value) -> date | None:

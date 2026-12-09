@@ -29,7 +29,8 @@ def validate(result: dict, config: dict) -> list[str]:
     type_ids = {t["id"] for t in config["invoice_types"]}
     if result.get("type_id") not in type_ids:
         problems.append(f"type_id must be one of {sorted(type_ids)}.")
-    known = {f["name"] for f in config["fields"] if f["type_id"] == result.get("type_id")}
+    from expenses import effective_fields  # expenses reads corrected values from this module
+    known = {f["name"] for f in effective_fields(config, result.get("type_id"))}
     if not isinstance(result.get("fields", {}), dict) or not isinstance(result.get("visual", {}), dict):
         return ["Fields and visual verdicts must be objects."]
     for name, field in result.get("fields", {}).items():
