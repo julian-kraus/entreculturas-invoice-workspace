@@ -32,11 +32,15 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import results as result_store  # noqa: E402
 from common import (  # noqa: E402
-    INVOICE_SUFFIXES, PROJECTS, WorkspaceError, check_id, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
+    INVOICE_SUFFIXES, PROJECTS, WorkspaceError, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
     load_config, load_json, log, now_iso, project_dir, read_history, result_path, save_json,
-    set_current_project, set_dirs, storage_slug, work_dir,
+    set_current_project, set_dirs, slugify, storage_slug, work_dir,
 )
 from evaluate import add as add_test_invoice, score, truth_dir  # noqa: E402
+from export import (  # noqa: E402
+    available_sources, export_table, find_layout, layouts_path, load_layouts, make_selection, preview, save_layouts,
+    to_csv, to_xlsx, validate_layout,
+)
 from expenses import EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
@@ -55,32 +59,6 @@ CONFIG_PARTS = {
     "learnings": ("learnings.json", list),
 }
 GUIDELINE_SUFFIXES = {".pdf", ".txt", ".md"}
-
-
-def describe_changes(before, after) -> dict:
-    """A short, readable before/after for the history, item by item."""
-    if isinstance(before, dict) or isinstance(after, dict):
-        before, after = before or {}, after or {}
-        keys = sorted(set(before) | set(after))
-        return {"changed": [{"what": k, "before": before.get(k), "after": after.get(k)}
-                            for k in keys if before.get(k) != after.get(k)]}
-    old = {item.get("id"): item for item in before or [] if isinstance(item, dict)}
-    new = {item.get("id"): item for item in after or [] if isinstance(item, dict)}
-    changes = []
-    for item_id in sorted(set(old) | set(new), key=str):
-        a, b = old.get(item_id), new.get(item_id)
-        if a == b:
-            continue
-        if a is None:
-            changes.append({"what": item_id, "change": "added", "after": b})
-        elif b is None:
-            changes.append({"what": item_id, "change": "removed", "before": a})
-        else:
-            keys = sorted(set(a) | set(b))
-            changes.append({"what": item_id, "change": "edited",
-                            "before": {k: a.get(k) for k in keys if a.get(k) != b.get(k)},
-                            "after": {k: b.get(k) for k in keys if a.get(k) != b.get(k)}})
-    return {"changed": changes}
 
 
 def invoice_list(slug: str) -> list[dict]:
@@ -253,6 +231,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def send_bytes(self, data: bytes, content_type: str, filename: str):
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def query_value(self, name: str) -> str | None:
+        values = parse_qs(urlparse(self.path).query, keep_blank_values=True).get(name)
+        if values is not None and len(values) != 1:
+            raise WorkspaceError(f"Give '{name}' only once.")
+        return values[0] if values else None
+
+    def export_request(self, slug: str) -> tuple[dict, dict]:
+        """The saved layout and the invoice selection named in the address."""
+        layout = find_layout(slug, self.query_value("layout") or "")
+        selection = make_selection(self.query_value("invoices"), self.query_value("type"),
+                                   self.query_value("from"), self.query_value("to"))
+        return layout, selection
+
     def read_body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY:
@@ -299,7 +299,8 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if path in ("/", "/index.html"):
             return self.send_file(APP / "index.html")
-        if path in ("/app.js", "/app.css", "/workspace.js", "/invoice-review.js", "/project-setup.js", "/workspace-tools.js"):
+        if path in ("/app.js", "/app.css", "/workspace.js", "/invoice-review.js", "/project-setup.js", "/workspace-tools.js",
+                    "/export-layouts.js"):
             return self.send_file(APP / path.lstrip("/"))
         if path.startswith("/files/"):
             target = (ROOT / path[len("/files/"):]).resolve()
@@ -357,6 +358,27 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             log(slug, "staff", "setup exported", {"format": "json"})
             return None
+        if path == "/api/exports":
+            return self.send_json({"layouts": load_layouts(slug), "sources": available_sources(load_config(slug)),
+                                   "default": not layouts_path(slug).exists()})
+        if path == "/api/exports/rows":
+            layout, selection = self.export_request(slug)
+            return self.send_json(preview(export_table(slug, layout, selection)))
+        if path == "/api/exports/download":
+            kind = self.query_value("format")
+            if kind not in ("xlsx", "csv"):
+                raise WorkspaceError("Choose Excel or CSV.")
+            layout, selection = self.export_request(slug)
+            table = export_table(slug, layout, selection)
+            name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
+            if kind == "xlsx":
+                self.send_bytes(to_xlsx(table, layout["name"]),
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", name)
+            else:
+                self.send_bytes(to_csv(table), "text/csv; charset=utf-8", name)
+            log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind, "rows": len(table["rows"]),
+                                                     "invoices": table["invoices"]})
+            return None
         if path == "/api/history":
             limit = int((query.get("limit") or ["200"])[0])
             return self.send_json(read_history(slug, max(1, min(limit, 1000))))
@@ -390,6 +412,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(decide_proposal(slug, proposal_id, bool(body.get("approve")), body.get("by") or "staff"))
         if path.startswith("/api/rules/") and path.endswith("/status"):
             return self.send_json(set_rule_status(slug, path.split("/")[3], str(body.get("status", "")), body.get("by") or "staff"))
+        if path == "/api/exports/rows":
+            layout = validate_layout(body.get("layout"))
+            return self.send_json(preview(export_table(slug, layout, body.get("selection") or {})))
         if path == "/api/export/setup.xlsx":
             report = build_setup(slug)
             return self.send_json({"report": report, "url": file_url(report, slug, download=True)})
@@ -426,6 +451,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             return self.send_json(save_settings(self.read_body()))
         slug = self.scoped_project(required=True)
+        if path == "/api/exports":
+            body = self.read_body()
+            return self.send_json({"changes": save_layouts(slug, body.get("value"), body.get("by") or "staff")})
         if not path.startswith("/api/config/"):
             return self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
         part = path.rsplit("/", 1)[1]
