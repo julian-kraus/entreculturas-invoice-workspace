@@ -249,3 +249,19 @@ legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
 .expense-lines label { display: grid; gap: 3px; font-size: 0.85rem; }
 .expense-lines input { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; }
 .expense-lines .radio { display: flex; gap: 6px; align-items: center; }
+.invoice-list li.pickable { display: flex; align-items: center; }
+.invoice-list li.pickable > button { flex: 1; min-width: 0; }
+.export-check { margin: 0 0 0 14px; width: 18px; height: 18px; flex: none; }
+.export-pick { margin: 12px 0 0; }
+.toolbar label.inline, .card label.inline { display: flex; align-items: center; gap: 6px; }
+.export-columns { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: column; }
+.export-column { display: grid; grid-template-columns: minmax(10rem, 1.3fr) minmax(8rem, 1fr) minmax(8rem, .8fr) auto; gap: 10px; align-items: end; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; }
+.export-column label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
+.export-column input, .export-column select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
+.column-source { display: grid; gap: 2px; padding-bottom: 6px; }
+.column-source .source { font-weight: 600; }
+#panel-export > .card, #panel-export > fieldset { margin-bottom: 12px; }
+#panel-export .radio { display: flex; gap: 6px; align-items: center; }
+#panel-export caption { text-align: left; padding: 6px 8px; color: var(--muted); font-size: 0.85rem; }
+#panel-export td { white-space: nowrap; }
+@media (max-width: 760px) { .export-column { grid-template-columns: minmax(0, 1fr); } }

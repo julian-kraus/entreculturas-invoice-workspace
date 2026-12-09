@@ -43,12 +43,22 @@ export function renderInvoiceList() {
   document.getElementById("pending-batch").hidden = !pending.length;
   document.getElementById("pending-summary").textContent = `Check ${pending.length} pending invoice${pending.length === 1 ? "" : "s"}`;
   document.getElementById("pending-files").replaceChildren(...pending.map(i => el("li", { text: i.file })));
+  const known = new Set(state.invoices.map(i => i.id));
+  for (const id of state.exportPick) if (!known.has(id)) state.exportPick.delete(id);
+  document.getElementById("export-pick-bar").hidden = !state.exportPick.size;
+  document.getElementById("export-selected-btn").textContent = `Export selected (${state.exportPick.size})`;
   const list = document.getElementById("invoice-list");
   if (!state.invoices.length) {
     list.replaceChildren(el("li", { class: "empty", text: "Add your first invoice to start a check." }));
     return;
   }
-  list.replaceChildren(...state.invoices.map(inv => el("li", {},
+  const pick = inv => el("input", { type: "checkbox", class: "export-check", checked: state.exportPick.has(inv.id),
+    "aria-label": `Select ${inv.file} for export`, onchange: event => {
+      if (event.target.checked) state.exportPick.add(inv.id); else state.exportPick.delete(inv.id);
+      document.getElementById("export-pick-bar").hidden = !state.exportPick.size;
+      document.getElementById("export-selected-btn").textContent = `Export selected (${state.exportPick.size})`;
+    } });
+  list.replaceChildren(...state.invoices.map(inv => el("li", { class: "pickable" }, pick(inv),
     el("button", { type: "button", "data-invoice-id": inv.id, onclick: () => selectInvoice(inv.id) },
       el("span", { class: "name", text: inv.file }),
       el("span", { class: "tags" }, pill(STATUS_LABEL[inv.status] || inv.status, inv.status),
@@ -145,10 +155,9 @@ function renderDetail() {
   if (result) {
     const marked = state.detail.marked_pdf_url;
     if (marked) actions.append(el("a", { class: "ghost-link", href: projectUrl(marked, project), text: "Download marked PDF" }));
-    if (confirmed_row) actions.append(button("Copy confirmed row", () => {
-      const line = confirmed_row.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
-      copyText(line, "Confirmed row copied in workbook column order.");
-    }));
+    const several = (state.detail.expense_lines || []).length > 1;
+    if (confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () =>
+      copyConfirmedRows(id, project, confirmed_row).catch(error => notify(error.message, true))));
   }
   const header = el("header", { class: "invoice-header" },
     button("‹ Back to invoices", backToList, "link"), el("p", { class: "project-name", text: projectName }),
@@ -185,6 +194,20 @@ function renderDetail() {
   container.replaceChildren(header, summary,
     ...(candidate ? [candidatePanel(result, candidate, project, id)] : []),
     el("div", { class: "detail-grid" }, review, viewer(pages, marks)));
+}
+
+// The invoice's rows in the column order of the export layout chosen on the Export tab.
+async function copyConfirmedRows(id, project, fallback) {
+  const { layouts } = await api("GET", "/api/exports", undefined, project);
+  const saved = localStorage.getItem(`export-layout:${project}`);
+  const layout = layouts.find(l => l.id === saved) || layouts[0];
+  if (!layout) {
+    copyText(fallback.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"), "Confirmed row copied in workbook column order.");
+    return;
+  }
+  const query = new URLSearchParams({ layout: layout.id, invoices: id });
+  const data = await api("GET", `/api/exports/rows?${query}`, undefined, project);
+  copyText(data.tsv_rows_only, `Copied in the column order of “${layout.name}”.`);
 }
 
 function evidenceControl(mark) {

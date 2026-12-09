@@ -10,6 +10,7 @@ import {
 import {
   loadHistory, loadSettings, loadTests
 } from "./workspace-tools.js";
+import { loadExports } from "./export-layouts.js";
 
 // ---------- projects ----------
 async function loadState(selected) {
@@ -30,7 +31,8 @@ async function loadState(selected) {
 async function activateProject(slug, tab) {
   Object.assign(state, { current: slug, invoices: [], selected: null, detail: null, config: null,
     draft: null, setupSub: "rules", typeFilter: "", statusFilter: "confirmed", editRule: null,
-    setupDirty: false, reviewDirty: false });
+    setupDirty: false, reviewDirty: false, exports: null, exportDraft: [], exportLayout: null, exportUnsaved: new Set(),
+    exportDirty: false, exportPreview: null, exportSelection: { mode: "all", type: "", from: "", to: "" }, exportPick: new Set() });
   state.detailRequest++;
   await loadState(slug);
   await showTab(tab, true);
@@ -60,13 +62,13 @@ async function showTab(tab, force = false) {
     return;
   }
   if (!force && !(await confirmLeave())) return;
-  if (tab !== state.tab) { state.setupDirty = false; state.reviewDirty = false; }
+  if (tab !== state.tab) { state.setupDirty = false; state.reviewDirty = false; state.exportDirty = false; }
   state.tab = tab;
   for (const button of document.querySelectorAll("[data-tab]")) {
     if (button.dataset.tab === tab) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  for (const name of ["invoices", "setup", "tests", "history", "settings"]) {
+  for (const name of ["invoices", "setup", "export", "tests", "history", "settings"]) {
     document.getElementById(`panel-${name}`).hidden = name !== tab;
   }
   const noProject = !state.current && tab !== "settings";
@@ -79,6 +81,7 @@ async function showTab(tab, force = false) {
     if (state.selected) await selectInvoice(state.selected, true);
   }
   if (tab === "setup") await loadSetup();
+  if (tab === "export") await loadExports();
   if (tab === "tests") await loadTests();
   if (tab === "history") await loadHistory();
 }
@@ -141,6 +144,11 @@ function wire() {
       notify("Project created. Add guidelines or review the rules.");
     } catch (error) { notify(error.message, true); }
   });
+  document.getElementById("export-selected-btn").addEventListener("click", async () => {
+    state.exportSelection.mode = "ids";
+    try { await showTab("export"); } catch (error) { notify(error.message, true); }
+  });
+  document.getElementById("export-clear-btn").addEventListener("click", () => { state.exportPick.clear(); renderInvoiceList(); });
   const drop = document.getElementById("invoice-drop");
   const input = document.getElementById("invoice-upload");
   drop.addEventListener("click", () => input.click());
@@ -162,7 +170,7 @@ function wire() {
       window.location.href = projectUrl(data.url);
     } catch (error) { notify(error.message, true); }
   });
-  window.addEventListener("beforeunload", (e) => { if (state.setupDirty || state.reviewDirty) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (state.setupDirty || state.reviewDirty || state.exportDirty) e.preventDefault(); });
 }
 
 async function afterInvoiceUpload(count) {

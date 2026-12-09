@@ -16,6 +16,15 @@ export const state = {
   typeFilter: "",
   statusFilter: "confirmed",
   projectProposal: false,
+  exports: null,
+  exportTypes: [],
+  exportDraft: [],
+  exportLayout: null,
+  exportUnsaved: new Set(),
+  exportDirty: false,
+  exportPreview: null,
+  exportSelection: { mode: "all", type: "", from: "", to: "" },
+  exportPick: new Set(),
 };
 
 // ---------- helpers ----------
@@ -106,7 +115,7 @@ export function askConfirm(message, yesLabel = "Leave without saving") {
 }
 
 export async function confirmLeave() {
-  if (state.setupDirty || state.reviewDirty) return askConfirm("You have unsaved changes. Leave without saving?");
+  if (state.setupDirty || state.reviewDirty || state.exportDirty) return askConfirm("You have unsaved changes. Leave without saving?");
   return true;
 }
 
