@@ -164,6 +164,9 @@ def decide(slug: str, proposal_id: str, approve: bool, who: str = "staff") -> di
         if current != proposal["before"]:
             raise WorkspaceError("Someone changed this item after the proposal was made. Reject it and ask for a new one.")
         item.update(proposal["after"])
+        if proposal["kind"] == "project" and item.get("period_start") and item.get("period_end") \
+                and item["period_start"] > item["period_end"]:
+            raise WorkspaceError("Approving this would put the project start after the project end. Reject it or change the dates in Project setup first.")
         save_json(file, items)
     proposal.update({"status": "approved" if approve else "rejected", "decided_by": who, "decided_at": now_iso()})
     save_json(path(slug), proposals)

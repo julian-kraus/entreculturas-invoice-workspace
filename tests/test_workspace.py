@@ -347,3 +347,21 @@ def test_project_notes_do_not_change_evaluation_scores(project):
     set_project_details(project, notes="Period: 1 March 2025 to 28 February 2026. 1 EUR = 650 XAF.")
     with_notes = evaluate.score(project)["groups"]
     assert with_notes == plain
+
+
+def test_two_project_proposals_cannot_leave_start_after_end(project):
+    import proposals
+    slug = project
+    folder = common.PROJECTS / slug
+    original = (folder / "project.json").read_bytes()
+    proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"period_start": "2025-06-01"},
+                              "reason": "The project information gives a later start."}])
+    proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"period_end": "2025-03-01"},
+                              "reason": "The project information gives an earlier end."}])
+    first, second = proposals.pending(slug)
+    proposals.decide(slug, first["id"], True)
+    with pytest.raises(common.WorkspaceError):
+        proposals.decide(slug, second["id"], True)
+    saved = json.loads((folder / "project.json").read_text())
+    assert saved["period_start"] == "2025-06-01" and saved["period_end"] != "2025-03-01"
+    assert original != (folder / "project.json").read_bytes()
