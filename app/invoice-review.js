@@ -302,6 +302,22 @@ function computedText(line) {
   return `Total ${d.total_eur} ${cur} · Charged ${d.imputed_eur} ${cur} · ${split}`;
 }
 
+// The % still free for a new line: 100 minus the % of the lines without their own amount, which each take
+// the whole invoice total. Counted in whole hundredths of a percent to stay exact. Null when nothing is left.
+function percentLeft(lines) {
+  const parsed = lines.filter(line => line.amount === null || line.amount === undefined || String(line.amount).trim() === "")
+    .map(line => /^(\d+)(?:[.,](\d+))?$/.exec(String(line.percent ?? "").replace(/[\s%]/g, "")))
+    .filter(Boolean);
+  const places = Math.max(0, ...parsed.map(m => (m[2] || "").length));
+  const scale = 10n ** BigInt(places);
+  const used = parsed.reduce((sum, m) => sum + BigInt(m[1]) * scale + BigInt((m[2] || "").padEnd(places, "0") || "0"), 0n);
+  const left = 100n * scale - used;
+  if (left <= 0n) return null;
+  const whole = (left / scale).toString();
+  const rest = places ? (left % scale).toString().padStart(places, "0").replace(/0+$/, "") : "";
+  return rest ? `${whole}.${rest}` : whole;
+}
+
 function expenseView(result) {
   const setup = state.detail.expense_setup;
   const review = result.review || {};
@@ -311,17 +327,20 @@ function expenseView(result) {
     computed: state.detail.expense_lines, changed: false,
   };
   const section = el("section", { class: "expense-lines" });
-  const changed = (rerender = false) => {
+  const changed = (rerender = false, focusId = null) => {
     expense.changed = true;
     state.reviewDirty = true;
     if (rerender) { expense.computed = null; draw(); }
     else for (const text of section.querySelectorAll(".computed")) text.textContent = "Press Update amounts to recalculate.";
+    // Drawing again replaces the controls: put keyboard focus back where it was.
+    if (focusId) document.getElementById(focusId)?.focus();
   };
   const currency = () => {
     const paid = expense.paid ?? setup.detected_paid_in_reporting;
     const detected = expense.paid === null ? " (detected from the currency field)" : "";
     const option = (value, text) => el("label", { class: "radio" },
-      el("input", { type: "radio", name: "paid-in", checked: paid === value, onchange: () => { expense.paid = value; changed(true); } }),
+      el("input", { type: "radio", name: "paid-in", id: `paid-in-${value ? "reporting" : "local"}`, checked: paid === value,
+        onchange: () => { expense.paid = value; changed(true, `paid-in-${value ? "reporting" : "local"}`); } }),
       text + (paid === value ? detected : ""));
     const rate = setup.exchange_rate ? `converted at ${decimalComma(setup.exchange_rate)}` : "no exchange rate set in Project setup";
     return el("fieldset", {}, el("legend", { text: "Amounts on this invoice are in" }),
@@ -331,7 +350,7 @@ function expenseView(result) {
   const lineBox = (line, index) => {
     const n = index + 1;
     const input = (key, label, attrs = {}) => el("label", {}, label, el("input", {
-      value: key === "description" ? line[key] ?? "" : decimalComma(line[key]), ...attrs,
+      id: `expense-line-${n}-${key}`, value: key === "description" ? line[key] ?? "" : decimalComma(line[key]), ...attrs,
       oninput: e => { line[key] = e.target.value.trim() === "" ? null : e.target.value; changed(); } }));
     return el("fieldset", { class: "expense-line" }, el("legend", { text: `Line ${n}` }),
       input("description", "Description", { placeholder: setup.invoice_description || "Description of the invoice" }),
@@ -341,7 +360,10 @@ function expenseView(result) {
         input("funder_percent", "% of that charged to the funder (the rest goes to other entities)", { inputmode: "decimal" })),
       el("p", { class: "computed small", "aria-live": "polite", text: computedText(expense.computed?.[index]) }),
       expense.lines.length > 1 ? el("button", { type: "button", class: "ghost", "aria-label": `Remove line ${n}`,
-        onclick: () => { expense.lines.splice(index, 1); changed(true); } }, `Remove line ${n}`) : null);
+        onclick: () => {
+          expense.lines.splice(index, 1);
+          changed(true, index > 0 ? `expense-line-${index}-description` : "expense-add-line");
+        } }, `Remove line ${n}`) : null);
   };
   const update = button("Update amounts", async () => {
     update.disabled = true;
@@ -357,8 +379,15 @@ function expenseView(result) {
     el("p", { class: "small", text: "One line per expense in the funder's list. Split the invoice when only part of it is charged to the project, or when it covers several expenses." }),
     currency(), ...expense.lines.map(lineBox),
     el("div", { class: "action-row" },
-      button("Add line", () => { expense.lines.push({ ...DEFAULT_LINE }); changed(true); }),
-      expense.lines.length > 1 ? button("Use one line for the whole invoice", () => { expense.lines = [{ ...DEFAULT_LINE }]; changed(true); }) : null,
+      el("button", { type: "button", class: "ghost", id: "expense-add-line", text: "Add line", onclick: () => {
+        expense.lines.push({ ...DEFAULT_LINE, percent: percentLeft(expense.lines) });
+        changed(true, "expense-add-line");
+      } }),
+      // After this there is one line, so the button goes away: focus moves to Add line.
+      expense.lines.length > 1 ? button("Use one line for the whole invoice", () => {
+        expense.lines = [{ ...DEFAULT_LINE }];
+        changed(true, "expense-add-line");
+      }) : null,
       update));
   draw();
   return section;
