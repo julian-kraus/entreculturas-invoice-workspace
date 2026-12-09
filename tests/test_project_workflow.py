@@ -476,6 +476,13 @@ def test_split_that_counts_the_invoice_twice_is_refused_on_save_and_preview(api)
     assert len(api(f"/api/result/factura?project={slug}")["expense_lines"]) == 2
 
 
+def test_config_sends_default_export_keys(api):
+    import expenses
+
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    assert api(f"/api/config?project={slug}")["default_export_keys"] == expenses.DEFAULT_EXPORT_KEYS
+
+
 def test_project_proposal_accepts_exchange_rate_as_a_number(workspace):
     import proposals
 

@@ -15,20 +15,16 @@ const PROJECT_LABEL = {
   period_start: "Project start", period_end: "Project end", currency: "Local currency",
   exchange_rate: "Exchange rate", reporting_currency: "Reporting currency",
 };
-const DEFAULT_EXPORT_KEYS = {
-  supplier: "supplier", invoice_number: "invoice_number", invoice_date: "invoice_date", total_amount: "total_local",
-  currency: "currency", expense_description: "description", payment_date: "payment_date", payment_method: "payment_method",
-};
-
 // The export column each field of a type fills, the same way the server reads it.
 function exportKeys(typeId) {
   const known = new Set((state.config.export_keys || []).map(k => k.key));
+  const defaults = state.config.default_export_keys || {};
   const fields = state.draft.fields.filter(f => f.type_id === typeId);
   const explicit = new Set(fields.filter(f => known.has(f.export_key)).map(f => f.export_key));
   return new Map(fields.map(f => {
     if (known.has(f.export_key)) return [f.id, f.export_key];
     if (f.export_key === "") return [f.id, ""];
-    const key = DEFAULT_EXPORT_KEYS[f.name];
+    const key = Object.hasOwn(defaults, f.name) ? defaults[f.name] : undefined;
     return [f.id, key && !explicit.has(key) ? key : ""];
   }));
 }

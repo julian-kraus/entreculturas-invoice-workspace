@@ -41,7 +41,7 @@ from export import (  # noqa: E402
     available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
     read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
 )
-from expenses import EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
+from expenses import DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
@@ -325,6 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*") if p.is_file())
             config["export_keys"] = [{"key": key, "label": label} for key, label in EXPORT_KEYS.items()]
             config["standard_fields"] = STANDARD_FIELDS
+            config["default_export_keys"] = DEFAULT_EXPORT_KEYS
             return self.send_json(config)
         if path == "/api/invoices":
             return self.send_json(invoice_list(slug))
