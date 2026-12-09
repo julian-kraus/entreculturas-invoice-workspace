@@ -4,7 +4,7 @@ Usage:
   ./.tools/uv run tools/project.py list
   ./.tools/uv run tools/project.py show            # what the assistant needs to check invoices
   ./.tools/uv run tools/project.py switch <project>
-  ./.tools/uv run tools/project.py create "<name>" [--copy-rules-from <project>]
+  ./.tools/uv run tools/project.py create "<name>" [--copy-rules-from <project>] [--notes "<project information>"]
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from common import (
     WorkspaceError, current_project, existing_project, invoice_files, list_projects, load_config,
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
+from expenses import effective_fields
+from export import default_layout, load_layouts, validate_layouts
 
 
 def project_summary(slug: str) -> dict:
@@ -40,12 +42,11 @@ def show(slug: str) -> dict:
     """Everything needed to read invoices for this project, without proposed or rejected rules."""
     config = load_config(slug)
     types = [t for t in config["invoice_types"] if t.get("enabled", True)]
-    fields_by_type: dict[str, list] = {}
-    for field in config["fields"]:
-        fields_by_type.setdefault(field["type_id"], []).append({
-            "name": field["name"], "label": field["label"], "kind": field.get("kind", "text"),
-            "required": field.get("required", False), "hint": field.get("hint", ""),
-        })
+    type_ids = dict.fromkeys([t["id"] for t in config["invoice_types"]] + [f["type_id"] for f in config["fields"]])
+    fields_by_type = {type_id: [{
+        "name": field["name"], "label": field.get("label", field["name"]), "kind": field.get("kind", "text"),
+        "required": field.get("required", False), "hint": field.get("hint", ""),
+    } for field in effective_fields(config, type_id)] for type_id in type_ids}
     rules = [
         {k: r.get(k) for k in ("id", "type_id", "name", "check", "field", "value", "severity", "description", "hint")}
         for r in config["rules"]
@@ -53,7 +54,7 @@ def show(slug: str) -> dict:
     ]
     learnings = [l for l in config["learnings"] if l.get("active", True)]
     return {
-        "project": config["project"] | {"slug": slug},
+        "project": {"notes": ""} | config["project"] | {"slug": slug},
         "invoice_types": types,
         "fields_by_type": fields_by_type,
         "confirmed_rules": rules,
@@ -80,6 +81,7 @@ def _publish_project(name: str, setup: dict) -> str:
         for key in ("invoice_types", "fields", "rules", "learnings"):
             save_json(staging / f"{key}.json", setup[key])
         save_json(staging / "project.json", setup["project"] | {"name": name})
+        save_json(staging / "exports.json", setup["exports"])
         try:
             staging.rename(target)
         except OSError as error:
@@ -89,7 +91,17 @@ def _publish_project(name: str, setup: dict) -> str:
     return slug
 
 
-def create(name: str, copy_from: str | None) -> str:
+def _notes(value) -> str:
+    """Free-text project information: dates, exchange rate, partners, budget details."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise WorkspaceError("Project information must be text.")
+    return value.strip()
+
+
+def create(name: str, copy_from: str | None, notes: str = "") -> str:
+    notes = _notes(notes)
     if copy_from:
         config = load_config(existing_project(copy_from))
         for rule in config["rules"]:
@@ -110,10 +122,12 @@ def create(name: str, copy_from: str | None) -> str:
             {"id": f"INVOICE_{key}", "type_id": "INVOICE", "name": key, "label": label,
              "kind": kind, "hint": "", "required": False} for key, label, kind in starter_fields
         ]
-    config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": ""}
+    config["exports"] = load_layouts(copy_from) if copy_from else [default_layout()]
+    config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": "", "reporting_currency": "EUR",
+                         "exchange_rate": "", "notes": notes}
     config["learnings"] = []
     slug = _publish_project(name, config)
-    log(slug, "staff", "project created", {"name": name, "copied_rules_from": copy_from})
+    log(slug, "staff", "project created", {"name": name, "copied_rules_from": copy_from, "notes": notes})
     return slug
 
 
@@ -121,19 +135,20 @@ SETUP_FORMAT = "invoice-workspace-setup/1"
 
 
 def export_setup(slug: str) -> dict:
-    """Everything a colleague needs to work the same way, without invoices or results."""
+    """Everything a colleague needs to work the same way, without invoices or results, including export layouts."""
     config = load_config(slug)
-    return {"format": SETUP_FORMAT, "exported_at": now_iso(), "project": config["project"],
+    return {"format": SETUP_FORMAT, "exported_at": now_iso(), "project": {"notes": ""} | config["project"],
             "invoice_types": config["invoice_types"], "fields": config["fields"], "rules": config["rules"],
-            "learnings": config["learnings"]}
+            "learnings": config["learnings"], "exports": load_layouts(slug)}
 
 
-def import_setup(name: str, setup: dict) -> str:
+def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
     if not isinstance(setup, dict) or setup.get("format") != SETUP_FORMAT:
         raise WorkspaceError("This file is not a setup exported from the invoice workspace.")
-    config = {"project": setup.get("project", {})}
-    if not isinstance(config["project"], dict):
+    project = setup.get("project", {})
+    if not isinstance(project, dict):
         raise WorkspaceError("The project's details are invalid.")
+    config = {"project": project | {"notes": _notes(notes) or _notes(project.get("notes"))}}
     for key in ("invoice_types", "fields", "rules", "learnings"):
         rows = setup.get(key, [])
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
@@ -142,9 +157,14 @@ def import_setup(name: str, setup: dict) -> str:
         if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
             raise WorkspaceError(f"Every entry in '{key}' needs its own id.")
         config[key] = rows
+    try:
+        config["exports"] = validate_layouts(setup["exports"]) if "exports" in setup else [default_layout()]
+    except WorkspaceError as error:
+        raise WorkspaceError("The setup file has an invalid 'exports' part.") from error
     slug = _publish_project(name, config)
     log(slug, "staff", "project created from a setup file", {"exported_at": setup.get("exported_at"),
-        "rules": len(setup.get("rules", [])), "types": len(setup.get("invoice_types", []))})
+        "rules": len(setup.get("rules", [])), "types": len(setup.get("invoice_types", [])),
+        "notes": config["project"]["notes"]})
     return slug
 
 
@@ -158,6 +178,7 @@ def main() -> int:
     new = sub.add_parser("create")
     new.add_argument("name")
     new.add_argument("--copy-rules-from")
+    new.add_argument("--notes", default="", help="Project information: dates, exchange rate, partners, budget.")
     args = parser.parse_args()
     try:
         if args.command == "list":
@@ -178,7 +199,7 @@ def main() -> int:
             log(matches[0], "assistant", "project selected", {})
             print_json({"current": matches[0]})
         elif args.command == "create":
-            slug = create(args.name, args.copy_rules_from)
+            slug = create(args.name, args.copy_rules_from, args.notes)
             set_current_project(slug)
             print_json({"created": slug, "current": slug})
     except WorkspaceError as error:

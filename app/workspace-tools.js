@@ -68,15 +68,20 @@ export async function loadTests() {
 }
 
 // ---------- history ----------
-function describeHistory(value, label = "") {
+const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "local currency", reporting_currency: "reporting currency", exchange_rate: "exchange rate" };
+
+const projectEntry = (entry) => entry.action.startsWith("project ") ||
+  (entry.action.startsWith("proposal ") && entry.detail?.what === "Project details");
+
+function describeHistory(value, names = {}, label = "", key = "") {
   if (Array.isArray(value)) {
-    return value.flatMap((item) => describeHistory(item, label));
+    return value.flatMap((item) => describeHistory(item, names, label, key));
   }
   if (value && typeof value === "object") {
     return Object.entries(value).flatMap(([key, item]) =>
-      describeHistory(item, [label, key.replaceAll("_", " ")].filter(Boolean).join(" · ")));
+      describeHistory(item, names, [label, names[key] || key.replaceAll("_", " ")].filter(Boolean).join(" · "), key));
   }
-  const text = value === null || value === "" ? "(empty)" : String(value);
+  const text = value === null || value === "" ? "(empty)" : key === "what" && names[value] ? names[value] : String(value);
   return [label ? `${label}: ${text}` : text];
 }
 
@@ -89,7 +94,7 @@ export async function loadHistory() {
   const save = el("button", { type: "button", class: "ghost", disabled: true, text: "Download selected entries",
     onclick: () => {
       const paragraphs = entries.flatMap((entry, index) => selected.has(index)
-        ? [[`${when(entry.at)} · ${entry.action} · ${entry.who}`, ...describeHistory(entry.detail)].join("\n")]
+        ? [[`${when(entry.at)} · ${entry.action} · ${entry.who}`, ...describeHistory(entry.detail, projectEntry(entry) ? HISTORY_NAMES : {})].join("\n")]
         : []);
       const file = new Blob([[`Project history · ${project}`, ...paragraphs].join("\n\n") + "\n"], { type: "text/plain;charset=utf-8" });
       const url = URL.createObjectURL(file);
@@ -100,7 +105,7 @@ export async function loadHistory() {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } });
   const rows = entries.map((entry, index) => {
-    const details = describeHistory(entry.detail || {});
+    const details = describeHistory(entry.detail || {}, projectEntry(entry) ? HISTORY_NAMES : {});
     const checkbox = el("input", { type: "checkbox", onchange: (event) => {
       if (event.target.checked) selected.add(index);
       else selected.delete(index);

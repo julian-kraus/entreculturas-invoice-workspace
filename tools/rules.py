@@ -18,6 +18,7 @@ The draft is a list of rules:
     "source": "Guía AEXCID 2025.pdf, page 14, section 4.2"
   }
 ]
+For a rule that comes from the project's free-text notes, use "source": "Project information".
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def propose(slug: str, drafts: list[dict]) -> list[str]:
         if draft.get("check") != "visual" and draft.get("type_id") != "ALL" and (draft.get("type_id"), draft.get("field")) not in fields:
             problems.append(f"{label}: field '{draft.get('field')}' does not exist for this invoice type.")
         if not str(draft.get("source", "")).strip():
-            problems.append(f"{label}: every proposed rule needs a source (document and page).")
+            problems.append(f"{label}: every proposed rule needs a source (document and page, or 'Project information').")
         if not str(draft.get("description", "")).strip():
             problems.append(f"{label}: add a plain description.")
         if not str(draft.get("hint", "")).strip():

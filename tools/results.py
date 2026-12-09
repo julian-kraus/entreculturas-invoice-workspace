@@ -32,10 +32,14 @@ from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
-from checks import checked_result, record_for_display
+from checks import checked_result, final_fields, record_for_display
 from common import (
     WorkspaceError, current_project, invoice_display_name, invoice_path, load_config, load_json, log, now_iso, print_json,
     project_dir, rel, result_path, save_json,
+)
+from expenses import (
+    check_result_split, detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines,
+    serialize,
 )
 from marks import draw
 from report import summary_row
@@ -68,12 +72,58 @@ def detail_state(slug: str, invoice_id: str) -> dict:
     path = result_path(slug, invoice_id)
     stored = load_json(path) or {}
     result = record_for_display(stored or None)
+    config = load_config(slug)
     row = None
     if is_confirmed(result):
-        types = {t["id"]: t.get("name", t["id"]) for t in load_config(slug)["invoice_types"]}
+        types = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
         row = summary_row(result, types)
     return {"result": result, "revision": revision(result), "candidate": stored.get("pending_recheck"),
-            "confirmed_row": row, "marked_pdf": marked_path(path, result) if result else None}
+            "confirmed_row": row, "marked_pdf": marked_path(path, result) if result else None,
+            "expense_lines": serialize(expense_lines(result, config)) if result else [],
+            "expense_setup": expense_setup(result, config)}
+
+
+def expense_setup(result: dict | None, config: dict) -> dict:
+    """What the expense lines view needs to explain the conversion."""
+    project = config["project"]
+    description = export_map(config, result.get("type_id")).get("description") if result else None
+    field = (final_fields(result).get(description) or {}) if description else {}
+    return {"exchange_rate": project.get("exchange_rate") or "", "local_currency": project.get("currency") or "",
+            "invoice_description": field.get("value") if field.get("status") != "not_found" else None,
+            "reporting_currency": project.get("reporting_currency") or "EUR",
+            "detected_paid_in_reporting": detected_paid_in_reporting(result, config) if result else False}
+
+
+def _paid_flag(body: dict, previous: dict):
+    """The reviewer's choice of currency: true, false, or None to follow the currency field."""
+    if "paid_in_reporting_currency" not in body:
+        return previous.get("paid_in_reporting_currency")
+    flag = body["paid_in_reporting_currency"]
+    if flag is not None and not isinstance(flag, bool):
+        raise WorkspaceError("Say whether the amounts on this invoice are in euros.")
+    return flag
+
+
+def _expense_review(body: dict, previous: dict) -> dict:
+    """Lines and currency choice for the review; kept from the previous review when not sent."""
+    lines = normalize_lines(body["lines"]) if "lines" in body else previous.get("lines")
+    flag = _paid_flag(body, previous)
+    return ({"lines": lines} if lines else {}) | ({"paid_in_reporting_currency": flag} if flag is not None else {})
+
+
+def preview_lines(slug: str, invoice_id: str, body: dict) -> dict:
+    """Expense lines as they would be saved, without writing anything."""
+    result = record_for_display(load_json(result_path(slug, invoice_id)))
+    if not result:
+        raise WorkspaceError("This invoice has not been checked yet.")
+    config = load_config(slug)
+    review = result.get("review") or {}
+    known_fields = {f["name"] for f in effective_fields(config, result.get("type_id"))}
+    fields = body["fields"] if isinstance(body.get("fields"), dict) else review.get("fields") or {}
+    result["review"] = {k: v for k, v in review.items() if k not in ("lines", "paid_in_reporting_currency")} \
+        | {"fields": {k: v for k, v in fields.items() if k in known_fields}} | _expense_review(body, review)
+    check_result_split(result, config)
+    return {"lines": serialize(expense_lines(result, config))}
 
 
 def require_revision(result: dict | None, expected: str | None) -> None:
@@ -163,16 +213,19 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             result["ai_original"] = {k: deepcopy(v) for k, v in result.items()
                                      if k not in ("review", "revision", "marked_file")}
         config = load_config(slug)
-        known_fields = {f["name"] for f in config["fields"] if f["type_id"] == result.get("type_id")}
+        known_fields = {f["name"] for f in effective_fields(config, result.get("type_id"))}
         corrections = {k: v for k, v in (body.get("fields") or {}).items() if k in known_fields}
         known_rules = {o["rule_id"] for o in result.get("rule_results", [])}
         overrides = {k: v for k, v in (body.get("rules") or {}).items() if k in known_rules and v in ("passed", "failed")}
         status = body.get("status")
         if status not in ("draft", "confirmed"):
             raise WorkspaceError("Choose Save draft or Confirm review.")
+        old_review = previous.get("review") or {}
+        expense = _expense_review(body, old_review)
         who = body.get("by") or "staff"
         result["review"] = {"fields": corrections, "rules": overrides, "status": status,
-                            "by": who, "at": now_iso(), "note": body.get("note", "")}
+                            "by": who, "at": now_iso(), "note": body.get("note", "")} | expense
+        check_result_split(result, config)
         result = checked_result(slug, "invoices", result)
         staged = is_confirmed(previous) and status == "draft"
         publish(slug, invoice_id, "invoices", result, previous, stage=staged)
@@ -180,7 +233,8 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             "invoice": invoice_id, "status": status, "staged": staged,
             "corrected fields": {k: {"assistant read": (result["ai_original"].get("fields", {}).get(k) or {}).get("value"),
                                      "reviewer": v} for k, v in corrections.items()},
-            "changed rule outcomes": overrides, "before": (previous.get("review") or {}).get("status")})
+            "changed rule outcomes": overrides, "before": old_review.get("status")}
+            | _expense_changes(old_review, expense))
         tip = (body.get("learning") or "").strip()
         if tip:
             file = project_dir(slug) / "learnings.json"
@@ -190,6 +244,19 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             save_json(file, learnings)
             log(slug, who, "learning saved", {"text": tip, "invoice": invoice_id})
         return record_for_display(result)
+
+
+def _expense_changes(before: dict, after: dict) -> dict:
+    """Before/after of the expense lines and the currency choice, only when they changed."""
+    whole = "one line for the whole invoice"
+    changes = {}
+    if before.get("lines") != after.get("lines"):
+        changes["expense lines"] = {"before": before.get("lines") or whole, "after": after.get("lines") or whole}
+    if before.get("paid_in_reporting_currency") != after.get("paid_in_reporting_currency"):
+        labels = {True: "in euros", False: "in local currency", None: "as the currency field shows"}
+        changes["amounts on the invoice"] = {"before": labels.get(before.get("paid_in_reporting_currency")),
+                                             "after": labels.get(after.get("paid_in_reporting_currency"))}
+    return changes
 
 
 def accept_recheck(slug: str, invoice_id: str, body: dict) -> dict:
@@ -205,7 +272,9 @@ def accept_recheck(slug: str, invoice_id: str, body: dict) -> dict:
         if "ai_original" not in result:
             result["ai_original"] = {k: deepcopy(v) for k, v in result.items()
                                      if k not in ("review", "revision", "marked_file")}
-        result["review"] = (result.get("review") or {"fields": {}, "rules": {}}) | {
+        # Split lines and the currency choice are staff decisions, not readings: keep them.
+        kept = {k: v for k, v in (previous.get("review") or {}).items() if k in ("lines", "paid_in_reporting_currency")}
+        result["review"] = (result.get("review") or {"fields": {}, "rules": {}}) | kept | {
             "status": "confirmed", "by": who, "at": now_iso()}
         # Accept exactly the candidate the reviewer saw, with its existing PDF.
         result["revision"] = uuid4().hex

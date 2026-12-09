@@ -13,6 +13,14 @@ The draft is a list of changes to existing items:
     "changes": {"hint": "New text for how to find this value"},
     "reason": "Reviewers corrected this value 3 times: the funds request number was expected.",
     "evidence": ["a3693-travel-fuel", "u0204-taxi"]
+  },
+  {
+    "kind": "project",                 # project details: period_start, period_end (YYYY-MM-DD), currency,
+                                       # exchange_rate (local currency per 1 EUR), reporting_currency
+    "target": "project",
+    "changes": {"period_start": "2025-03-01", "period_end": "2026-02-28"},
+    "reason": "The project information says the project runs from 1 March 2025 to 28 February 2026.",
+    "evidence": ["Project information"]
   }
 ]
 New rules are proposed with tools/rules.py instead.
@@ -22,17 +30,21 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import date
 from pathlib import Path
 
 from common import (
     WorkspaceError, current_project, load_config, load_json, log, now_iso, print_json, project_dir, save_json, set_dirs,
 )
+from expenses import normalize_project
 
 EDITABLE = {
     "field": ("fields.json", {"label", "hint", "required", "kind"}),
     "invoice_type": ("invoice_types.json", {"name", "description", "what_to_look_for"}),
     "rule": ("rules.json", {"name", "description", "hint", "severity", "value", "field"}),
 }
+PROJECT_KEYS = {"period_start", "period_end", "currency", "exchange_rate", "reporting_currency"}
+TEXT_KEYS = {"currency", "exchange_rate", "reporting_currency"}
 
 
 def path(slug: str) -> Path:
@@ -43,14 +55,75 @@ def pending(slug: str) -> list[dict]:
     return [p for p in load_json(path(slug), []) if p.get("status") == "pending"]
 
 
+def _iso_date(value) -> bool:
+    try:
+        return isinstance(value, str) and date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
+
+
+def _project_problem(current: dict, changes: dict, taken: set) -> str | None:
+    """Why a change to the project details can't be proposed, or None."""
+    unknown = set(changes) - PROJECT_KEYS
+    if not changes or unknown:
+        return f"you can change {sorted(PROJECT_KEYS)}; got {sorted(changes) or 'nothing'}."
+    if taken & set(changes):
+        return f"another proposal already waits for approval on {sorted(taken & set(changes))}."
+    if any(not _iso_date(changes[k]) for k in changes if k not in TEXT_KEYS):
+        return "dates must be real dates written as YYYY-MM-DD."
+    empty = [k for k in TEXT_KEYS & set(changes) if not (isinstance(changes[k], str) and changes[k].strip())
+             and not (k == "exchange_rate" and isinstance(changes[k], (int, float))
+                      and not isinstance(changes[k], bool))]
+    if empty:
+        return f"{sorted(empty)} can't be empty."
+    try:
+        normalize_project(changes)
+    except WorkspaceError as error:
+        return str(error)
+    merged = current | changes
+    if merged.get("period_start") and merged.get("period_end") and merged["period_start"] > merged["period_end"]:
+        return "the project start must be on or before the project end."
+    return None
+
+
+def _propose_project(slug: str, draft: dict, taken: set) -> tuple[str | None, dict]:
+    changes = draft.get("changes") or {}
+    if draft.get("target") != "project":
+        return "the target of a project change must be 'project'.", {}
+    if not isinstance(changes, dict):
+        return "the changes must be a set of values.", {}
+    if isinstance(changes.get("currency"), str):
+        changes = changes | {"currency": changes["currency"].strip()}
+    try:
+        changes = normalize_project(changes)
+    except WorkspaceError:
+        pass  # explained by _project_problem below
+    current = load_json(project_dir(slug) / "project.json", {})
+    problem = _project_problem(current, changes, taken)
+    before = {k: current.get(k) for k in changes}
+    if not problem and before == changes:
+        problem = "this is already the current value."
+    return problem, {"target_name": "Project details", "before": before, "after": changes}
+
+
 def propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]:
     proposals = load_json(path(slug), [])
     problems, added = [], []
     for index, draft in enumerate(drafts, start=1):
         kind, target = draft.get("kind"), draft.get("target")
         label = f"Change {index} ({kind} {target})"
+        if kind == "project":
+            taken = {k for p in pending(slug) + added if p["kind"] == "project" for k in p["after"]}
+            problem, change = _propose_project(slug, draft, taken)
+            if not problem and not str(draft.get("reason", "")).strip():
+                problem = "say why, in one plain sentence."
+            if problem:
+                problems.append(f"{label}: {problem}")
+                continue
+            added.append(_proposal(proposals, added, draft, who, kind="project", target="project", **change))
+            continue
         if kind not in EDITABLE:
-            problems.append(f"{label}: kind must be field, invoice_type or rule.")
+            problems.append(f"{label}: kind must be field, invoice_type, rule or project.")
             continue
         filename, allowed = EDITABLE[kind]
         items = {i["id"]: i for i in load_json(project_dir(slug) / filename, [])}
@@ -69,18 +142,21 @@ def propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]:
         if before == changes:
             problems.append(f"{label}: this is already the current value.")
             continue
-        number = len(proposals) + len(added) + 1
-        proposal = {"id": f"C{number:03d}", "kind": kind, "target": target,
-                    "target_name": items[target].get("label") or items[target].get("name") or target,
-                    "before": before, "after": changes, "reason": draft["reason"].strip(),
-                    "evidence": [str(e) for e in draft.get("evidence", [])][:10],
-                    "status": "pending", "proposed_by": who, "created": now_iso()}
-        added.append(proposal)
+        added.append(_proposal(proposals, added, draft, who, kind=kind, target=target,
+                               target_name=items[target].get("label") or items[target].get("name") or target,
+                               before=before, after=changes))
     if problems:
         raise WorkspaceError("Fix these before proposing:\n- " + "\n- ".join(problems))
     save_json(path(slug), proposals + added)
     log(slug, who, "changes proposed", {"proposals": [p["id"] for p in added]})
     return [p["id"] for p in added]
+
+
+def _proposal(proposals: list, added: list, draft: dict, who: str, **change) -> dict:
+    number = len(proposals) + len(added) + 1
+    return {"id": f"C{number:03d}", **change, "reason": draft["reason"].strip(),
+            "evidence": [str(e) for e in draft.get("evidence", [])][:10],
+            "status": "pending", "proposed_by": who, "created": now_iso()}
 
 
 def decide(slug: str, proposal_id: str, approve: bool, who: str = "staff") -> dict:
@@ -89,21 +165,27 @@ def decide(slug: str, proposal_id: str, approve: bool, who: str = "staff") -> di
     if not proposal or proposal.get("status") != "pending":
         raise WorkspaceError("This proposal is no longer waiting for a decision.")
     if approve:
-        filename, _ = EDITABLE[proposal["kind"]]
-        file = project_dir(slug) / filename
-        items = load_json(file, [])
-        item = next((i for i in items if i["id"] == proposal["target"]), None)
+        if proposal["kind"] == "project":
+            file = project_dir(slug) / "project.json"
+            item = items = load_json(file, {})
+        else:
+            file = project_dir(slug) / EDITABLE[proposal["kind"]][0]
+            items = load_json(file, [])
+            item = next((i for i in items if i["id"] == proposal["target"]), None)
         if item is None:
             raise WorkspaceError("The item this proposal changes no longer exists.")
         current = {k: item.get(k) for k in proposal["before"]}
         if current != proposal["before"]:
             raise WorkspaceError("Someone changed this item after the proposal was made. Reject it and ask for a new one.")
         item.update(proposal["after"])
+        if proposal["kind"] == "project" and item.get("period_start") and item.get("period_end") \
+                and item["period_start"] > item["period_end"]:
+            raise WorkspaceError("Approving this would put the project start after the project end. Reject it or change the dates in Project setup first.")
         save_json(file, items)
     proposal.update({"status": "approved" if approve else "rejected", "decided_by": who, "decided_at": now_iso()})
     save_json(path(slug), proposals)
     log(slug, who, f"proposal {'approved' if approve else 'rejected'}", {
-        "proposal": proposal_id, "what": f"{proposal['kind']} {proposal['target_name']}",
+        "proposal": proposal_id, "what": proposal["target_name"] if proposal["kind"] == "project" else f"{proposal['kind']} {proposal['target_name']}",
         "before": proposal["before"], "after": proposal["after"], "reason": proposal["reason"]})
     return proposal
 

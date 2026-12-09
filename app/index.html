@@ -36,6 +36,8 @@
   <p>Open the invoice, choose <b>Copy check request</b> and paste the request into your project chat. For one finding, use its <b>Copy question</b> action. Project and invoice IDs travel with the request.</p>
   <h3>On this page</h3>
   <p>Add invoices, review and correct results, approve proposals, edit descriptions and rules, see the history, and choose models under Assistant settings.</p>
+  <h3>Export for the funder's sheet</h3>
+  <p>Under <b>Export</b>, choose the columns of your funder's justification sheet in their order, then <b>Copy table</b> or <b>Copy rows only</b> and paste into the sheet. Only invoices with a confirmed review are exported. To export a few invoices, tick them in the invoice list and choose <b>Export selected</b>.</p>
   <h3>First-time setup</h3>
   <ol>
     <li>Sign in to Claude Code or Codex on this computer.</li>
@@ -59,6 +61,10 @@
   <form method="dialog" id="new-project-form">
     <h2>New project</h2>
     <label>Name <input id="new-project-name" required></label>
+    <label>Project information (optional)
+      <textarea id="new-project-notes" rows="5" aria-describedby="new-project-notes-hint"></textarea>
+    </label>
+    <p class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file, what you write here replaces the project information in the file.</p>
     <label>Start from the types and rules of
       <select id="new-project-copy"><option value="">Standard invoice fields</option></select>
     </label>
@@ -77,6 +83,7 @@
 <nav class="tabs" aria-label="Main navigation">
   <button type="button" id="tab-invoices" aria-current="page" data-tab="invoices">Invoices</button>
   <button type="button" id="tab-setup" data-tab="setup">Project setup</button>
+  <button type="button" id="tab-export" data-tab="export">Export</button>
 </nav>
 <main>
   <div id="notice" class="notice" role="status" hidden></div>
@@ -89,6 +96,10 @@
       <input type="file" id="invoice-upload" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden>
       <details id="pending-batch" class="batch" hidden><summary id="pending-summary"></summary>
         <ul id="pending-files"></ul><button type="button" id="pending-copy" class="primary">Copy batch check request</button></details>
+      <div class="toolbar export-pick" id="export-pick-bar" hidden>
+        <button type="button" class="primary" id="export-selected-btn">Export selected</button>
+        <button type="button" class="ghost" id="export-clear-btn">Clear selection</button>
+      </div>
       <ul id="invoice-list" class="invoice-list"></ul>
     </div>
     <section id="invoice-detail" class="invoice-detail" hidden></section>
@@ -107,6 +118,7 @@
     <div id="setup-body"></div>
   </section>
 
+  <section id="panel-export" class="panel" aria-labelledby="tab-export" hidden></section>
   <section id="panel-tests" class="panel" aria-labelledby="tab-tests" hidden></section>
   <section id="panel-history" class="panel" aria-labelledby="tab-history" hidden></section>
   <section id="panel-settings" class="panel" aria-labelledby="tab-settings" hidden></section>

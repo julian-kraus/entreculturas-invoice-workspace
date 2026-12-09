@@ -115,9 +115,10 @@ table.fields tr.corrected td { background: #eef5f8; }
 .subtabs button.active { background: var(--ink); color: var(--accent-ink); border-color: var(--ink); }
 .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
 .cards { display: grid; gap: 10px; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; gap: 8px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .card.rejected { opacity: 0.6; }
-.card label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
+.field-with-hint { display: grid; gap: 3px; align-content: start; }
+.card label { display: grid; align-content: start; gap: 3px; font-size: 0.82rem; color: var(--muted); }
 .card input, .card textarea, .card select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); font-size: 0.93rem; }
 .card textarea { min-height: 60px; resize: vertical; }
 .card .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
@@ -147,7 +148,7 @@ table.plain td.num { text-align: right; font-variant-numeric: tabular-nums; }
 dialog { border: 1px solid var(--line); border-radius: 10px; padding: 18px; max-width: 420px; width: 92vw; }
 dialog form { display: grid; gap: 10px; }
 dialog label { display: grid; gap: 4px; }
-dialog input, dialog select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+dialog input, dialog select, dialog textarea { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
 
 @media (max-width: 900px) {
   .invoices-layout, .detail-grid { grid-template-columns: minmax(0, 1fr); }
@@ -242,3 +243,25 @@ dialog textarea { width: 100%; }
   .topbar { gap: 8px; }
   .topbar .project-pick select { min-width: 130px; max-width: 55vw; }
 }
+fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0; display: grid; gap: 8px; min-width: 0; }
+legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
+.warning-text { color: var(--fail); margin: 0; }
+.expense-line .computed { margin: 0; font-variant-numeric: tabular-nums; }
+.expense-lines label { display: grid; gap: 3px; font-size: 0.85rem; }
+.expense-lines input { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; }
+.expense-lines .radio { display: flex; gap: 6px; align-items: center; }
+.invoice-list li.pickable { display: flex; align-items: center; }
+.invoice-list li.pickable > button { flex: 1; min-width: 0; }
+.export-check { margin: 0 0 0 14px; width: 18px; height: 18px; flex: none; }
+.export-pick { margin: 12px 0 0; }
+.toolbar label.inline, .card label.inline { display: flex; align-items: center; gap: 6px; }
+.export-columns { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: column; }
+.export-column { display: grid; grid-template-columns: minmax(10rem, 1.3fr) minmax(8rem, 1fr) minmax(8rem, .8fr) auto; gap: 10px; align-items: end; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; }
+.export-column label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
+.export-column input, .export-column select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
+.column-source { display: grid; gap: 2px; padding-bottom: 6px; }
+.column-source .source { font-weight: 600; }
+#panel-export > .card, #panel-export > fieldset { margin-bottom: 12px; }
+#panel-export .radio { display: flex; gap: 6px; align-items: center; }
+#panel-export td { white-space: nowrap; }
+@media (max-width: 760px) { .export-column { grid-template-columns: minmax(0, 1fr); } }

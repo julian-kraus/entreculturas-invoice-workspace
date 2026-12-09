@@ -18,6 +18,7 @@ Resolve the requested project using `tools/project.py list` and pin its slug wit
 - `fields_by_type`: the fields to read for each type, with hints
 - `confirmed_rules` and `visual_rules_to_judge`: the only rules you apply
 - `learnings`: tips from earlier corrections; follow them
+- `project.notes`: the project information staff wrote (eligible period, implementing partner names, budget details). Use it as context when judging visual rules and project identifiers, not as extra rules. If it conflicts with what a rule asks, judge `unclear` and ask. If it mentions a requirement no confirmed rule covers, say so in your reply and suggest proposing rules.
 
 If no project is selected, ask which project to use (see the switch-project skill).
 
@@ -32,6 +33,11 @@ a. Run `./.tools/uv run tools/pages.py render <invoice>` and look at every page 
 b. Choose the invoice type whose description fits best. Write one sentence on why. If none fits well, pick the closest and add a question.
 
 c. Read every field of that type. Copy values as written on the document, keeping the original number format and currency. Set `status` to `found`, `uncertain` (hard to read or partly guessed) or `not_found`. Never invent a value.
+
+   Every type's fields in `fields_by_type` include `expense_description`, `payment_date` and `payment_method`, unless the type defines its own:
+   - `expense_description`: a few words on what was bought or paid, in the language of the documents (for example "Material de oficina").
+   - `payment_date` and `payment_method`: from the payment proof in the bundle (receipt, bank statement, transfer order). Write the method as shown: cash, bank transfer, cheque with its number, or bank charge. Use `not_found` when the bundle has no payment proof.
+   Never convert amounts to euros and never split an invoice into expense lines; staff do that on the workspace page with the project's exchange rate.
 
 d. For each rule in `visual_rules_to_judge` that belongs to this type, decide `pass`, `fail` or `unclear`, with one sentence quoting what you saw. Use `unclear` when you cannot tell. Never pass a rule you could not see evidence for.
 
