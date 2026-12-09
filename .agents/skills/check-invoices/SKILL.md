@@ -16,6 +16,7 @@ Resolve the requested project using `tools/project.py list` and pin its slug wit
 - `fields_by_type`: the fields to read for each type, with hints
 - `confirmed_rules` and `visual_rules_to_judge`: the only rules you apply
 - `learnings`: tips from earlier corrections; follow them
+- `project.notes`: the project information staff wrote (eligible period, implementing partner names, budget details). Use it as context when judging visual rules and project identifiers, not as extra rules. If it conflicts with what a rule asks, judge `unclear` and ask. If it mentions a requirement no confirmed rule covers, say so in your reply and suggest proposing rules.
 
 If no project is selected, ask which project to use (see the switch-project skill).
 

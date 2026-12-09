@@ -15,6 +15,7 @@ export const state = {
   setupDirty: false,
   typeFilter: "",
   statusFilter: "confirmed",
+  projectProposal: false,
 };
 
 // ---------- helpers ----------

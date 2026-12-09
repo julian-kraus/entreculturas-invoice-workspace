@@ -179,3 +179,171 @@ def test_setup_export_and_import(project):
     assert common.load_json(common.PROJECTS / slug / "project.json")["name"] == "Colleague copy"
     with pytest.raises(common.WorkspaceError):
         project_tool.import_setup("Bad", {"format": "something else"})
+
+
+# -- #2 project detail proposals ------------------------------------------------
+
+PROJECT_INFO = "Project information"
+
+
+def project_details(slug):
+    return common.load_json(common.PROJECTS / slug / "project.json")
+
+
+def set_project_details(slug, **values):
+    details = project_details(slug)
+    details.update(values)
+    common.save_json(common.PROJECTS / slug / "project.json", details)
+    return details
+
+
+def project_draft(changes, target="project", reason="The project information states these values."):
+    return {"kind": "project", "target": target, "changes": changes, "reason": reason, "evidence": [PROJECT_INFO]}
+
+
+def test_project_detail_proposal_waits_for_approval_then_applies(project):
+    import proposals
+    before = set_project_details(project, period_start="", period_end="")
+    raw = (common.PROJECTS / project / "project.json").read_bytes()
+    changes = {"period_start": "2025-03-01", "period_end": "2026-02-28"}
+    ids = proposals.propose(project, [project_draft(changes)])
+    assert (common.PROJECTS / project / "project.json").read_bytes() == raw
+    waiting = proposals.pending(project)
+    assert len(waiting) == 1
+    proposal = waiting[0]
+    assert proposal["id"] == ids[0]
+    assert proposal["kind"] == "project" and proposal["target"] == "project"
+    assert proposal["target_name"] == "Project details"
+    assert proposal["before"] == {"period_start": "", "period_end": ""}
+    assert proposal["after"] == changes
+    assert proposal["evidence"] == [PROJECT_INFO]
+    assert proposal["status"] == "pending"
+
+    proposals.decide(project, ids[0], approve=True)
+    assert project_details(project) == before | changes
+    assert proposals.pending(project) == []
+    approved = [e for e in common.read_history(project) if e["action"] == "proposal approved"]
+    assert approved
+    assert approved[0]["detail"]["before"] == {"period_start": "", "period_end": ""}
+    assert approved[0]["detail"]["after"] == changes
+
+
+def test_project_proposal_before_is_none_for_missing_key(project):
+    import proposals
+    assert "currency" not in project_details(project)
+    ids = proposals.propose(project, [project_draft({"currency": "EUR"})])
+    assert proposals.pending(project)[0]["before"] == {"currency": None}
+    assert "currency" not in project_details(project)
+    proposals.decide(project, ids[0], approve=True)
+    assert project_details(project)["currency"] == "EUR"
+
+
+def test_rejected_project_proposal_leaves_project_unchanged(project):
+    import proposals
+    set_project_details(project, notes="Period: 1 March 2025 to 28 February 2026.")
+    raw = (common.PROJECTS / project / "project.json").read_bytes()
+    ids = proposals.propose(project, [project_draft({"period_start": "2025-03-01"})])
+    decided = proposals.decide(project, ids[0], approve=False)
+    assert decided["status"] == "rejected"
+    assert (common.PROJECTS / project / "project.json").read_bytes() == raw
+    assert proposals.pending(project) == []
+
+
+def test_project_proposal_refused_when_staff_changed_value_meanwhile(project):
+    import proposals
+    set_project_details(project, period_start="")
+    ids = proposals.propose(project, [project_draft({"period_start": "2025-03-01"})])
+    set_project_details(project, period_start="2025-02-01")
+    with pytest.raises(common.WorkspaceError):
+        proposals.decide(project, ids[0], approve=True)
+    assert project_details(project)["period_start"] == "2025-02-01"
+
+
+@pytest.mark.parametrize("draft", [
+    project_draft({"notes": "New notes"}),
+    project_draft({"name": "Otro nombre"}),
+    project_draft({"funder": "Fundación Ejemplo"}),
+    project_draft({"exchange_rate": "650"}),
+    project_draft({"period_start": "01/03/2025"}),
+    project_draft({"period_start": "2025-02-30"}),
+    project_draft({"period_end": "28 February 2026"}),
+    project_draft({"period_start": "2025-06-01", "period_end": "2025-03-01"}),
+    project_draft({"period_end": "2024-06-30"}),            # before the existing start 2025-01-01
+    project_draft({"period_start": "2026-03-01"}),          # after the existing end 2025-12-31
+    project_draft({"period_start": "2025-01-01"}),          # already the current value
+    project_draft({"currency": ""}),
+    project_draft({"currency": "   "}),
+    project_draft({}),
+    project_draft({"period_start": "2025-03-01"}, target="rules"),
+    project_draft({"period_start": "2025-03-01"}, target="R1"),
+], ids=["notes", "name", "funder", "exchange_rate", "non_iso_start", "impossible_date", "text_end",
+        "start_after_end", "end_before_existing_start", "start_after_existing_end", "same_as_current",
+        "empty_currency", "blank_currency", "no_changes", "target_rules", "target_rule_id"])
+def test_invalid_project_proposals_are_refused(project, draft):
+    import proposals
+    # A valid project proposal is accepted (and rejected again) so a refusal below is about the draft itself.
+    baseline = proposals.propose(project, [project_draft({"currency": "EUR"})])
+    proposals.decide(project, baseline[0], approve=False)
+    details = project_details(project)
+    with pytest.raises(common.WorkspaceError):
+        proposals.propose(project, [draft])
+    assert proposals.pending(project) == []
+    assert project_details(project) == details
+
+
+def test_second_pending_project_proposal_on_same_key_is_refused(project):
+    import proposals
+    proposals.propose(project, [project_draft({"period_end": "2026-02-28"})])
+    with pytest.raises(common.WorkspaceError):
+        proposals.propose(project, [project_draft({"period_end": "2026-03-31"})])
+    with pytest.raises(common.WorkspaceError):
+        proposals.propose(project, [project_draft({"period_start": "2025-03-01", "period_end": "2026-03-31"})])
+    proposals.propose(project, [project_draft({"currency": "EUR"})])
+    assert sorted(k for p in proposals.pending(project) for k in p["after"]) == ["currency", "period_end"]
+
+
+def test_rules_propose_accepts_project_information_source(project):
+    import rules
+    added = rules.propose(project, [{
+        "type_id": "ALL", "name": "Invoice dated within the project period", "check": "date_in_period",
+        "field": "invoice_date", "severity": "error", "source": PROJECT_INFO,
+        "description": "The invoice date falls between the project start and end dates.",
+        "hint": "Look at the invoice date near the top of the page.",
+    }])
+    stored = {r["id"]: r for r in common.load_json(common.PROJECTS / project / "rules.json")}
+    assert stored[added[0]]["source"] == PROJECT_INFO
+    assert stored[added[0]]["status"] == "proposed"
+
+
+def test_old_proposals_and_project_files_without_new_keys_still_work(project):
+    import project as project_tool
+    import proposals
+    old = [{"id": "C001", "kind": "field", "target": "F3", "target_name": "Number", "before": {"hint": None},
+            "after": {"hint": "Use the funds request number."}, "reason": "Reviewers expected it.",
+            "evidence": ["receipt-a"], "status": "pending", "proposed_by": "assistant", "created": "2025-05-01T10:00:00"}]
+    common.save_json(proposals.path(project), old)
+    raw = (common.PROJECTS / project / "project.json").read_bytes()
+    assert "notes" not in project_details(project)
+    assert project_tool.show(project)["project"]["notes"] == ""
+    assert (common.PROJECTS / project / "project.json").read_bytes() == raw
+    assert [p["id"] for p in proposals.pending(project)] == ["C001"]
+    ids = proposals.propose(project, [project_draft({"currency": "EUR"})])
+    assert ids[0] != "C001"
+    proposals.decide(project, "C001", approve=True)
+    fields = {f["id"]: f for f in common.load_json(common.PROJECTS / project / "fields.json")}
+    assert fields["F3"]["hint"] == "Use the funds request number."
+    assert [p["id"] for p in proposals.pending(project)] == ids
+
+
+def test_project_notes_do_not_change_evaluation_scores(project):
+    results.save(project, "receipt-a", draft(stamp="fail"), "invoices")
+    path = common.result_path(project, "receipt-a")
+    result = common.load_json(path)
+    result["ai_original"] = {k: v for k, v in result.items() if k != "review"}
+    result["review"] = {"fields": {"total_amount": "35.000"}, "rules": {"R3": "passed"}, "status": "confirmed"}
+    common.save_json(path, result)
+    evaluate.add(project, "receipt-a", aside=False)
+    plain = evaluate.score(project)["groups"]
+    set_project_details(project, notes="Period: 1 March 2025 to 28 February 2026. 1 EUR = 650 XAF.")
+    with_notes = evaluate.score(project)["groups"]
+    assert with_notes == plain

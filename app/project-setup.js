@@ -11,6 +11,8 @@ const CHECK_LABEL = {
   regex: "Follows a pattern",
 };
 
+const PROJECT_LABEL = { period_start: "Project start", period_end: "Project end", currency: "Main currency" };
+
 // ---------- setup ----------
 export async function loadSetup() {
   const [config] = await Promise.all([api("GET", "/api/config"), loadProposals()]);
@@ -87,6 +89,7 @@ function filterBar(withStatus) {
 
 function guidelinesView() {
   const files = state.config.guidelines || [];
+  const notes = (state.config.project.notes || "").trim();
   const picker = el("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true, hidden: true,
     onchange: async e => {
       if (!(await confirmLeave())) return;
@@ -98,7 +101,7 @@ function guidelinesView() {
     files.length ? el("ul", {}, files.map(name => el("li", { text: name }))) :
       el("p", { class: "muted", text: state.config.rules.length ? "This setup contains rules. Add the source guidelines here so staff can verify them." : "Add the project guidelines, then ask the assistant to propose rules." }),
     el("div", { class: "action-row" }, picker, button("Add guidelines", () => picker.click()),
-      files.length ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines in project "${state.current}". Include the source file and page for each proposal.`) : null));
+      files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${state.current}". Include the source (file and page, or project information) for each proposal.`) : null));
 }
 
 function rulesView() {
@@ -235,6 +238,7 @@ function projectView() {
       el("label", {}, "Project start", bind(p, "period_start", el("input", { type: "date", value: p.period_start || "" }))),
       el("label", {}, "Project end", bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" }))),
       el("label", {}, "Main currency", bind(p, "currency", el("input", { value: p.currency || "" })))),
+    state.projectProposal ? el("p", { class: "small muted", text: "The assistant proposed changes to these details. See Waiting for your approval above." }) : null,
     el("label", {}, "Project information",
       bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" })),
       el("span", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." })),
@@ -250,6 +254,7 @@ function changeText(value) {
 async function loadProposals() {
   const box = document.getElementById("proposals-box");
   const data = await api("GET", "/api/proposals");
+  state.projectProposal = data.changes.some((c) => c.kind === "project");
   const count = data.changes.length + data.rules.length;
   const decideChange = async (id, approve) => {
     if (!(await confirmLeave())) return;
@@ -274,10 +279,10 @@ async function loadProposals() {
     } }, "Download as Excel"));
   const items = [
     ...data.changes.map((c) => el("div", { class: "proposal" },
-      el("div", { class: "head" }, el("b", { text: `Change ${c.kind.replace("_", " ")}: ${c.target_name}` }), pill("change", "proposed")),
+      el("div", { class: "head" }, el("b", { text: c.kind === "project" ? "Change project details" : `Change ${c.kind.replaceAll("_", " ")}: ${c.target_name}` }), pill("change", "proposed")),
       el("p", { class: "small", text: c.reason }),
       el("div", { class: "diff" }, Object.keys(c.after).map((k) => el("div", {},
-        el("span", { class: "muted small", text: k.replace("_", " ") }),
+        el("span", { class: "muted small", text: PROJECT_LABEL[k] || k.replaceAll("_", " ") }),
         el("div", { class: "before", text: changeText(c.before[k]) }),
         el("div", { class: "after", text: changeText(c.after[k]) })))),
       c.evidence.length ? el("p", { class: "small muted", text: `Based on: ${c.evidence.join(", ")}` }) : null,
