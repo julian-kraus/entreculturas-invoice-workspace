@@ -36,10 +36,12 @@ function sourceInfo(source) {
   return state.exports.sources.find(s => s.source === source) || { label: "Unknown", available: false };
 }
 
+const sheetVisible = () => state.tab === "settings" && state.settingsSub === "sheet";
+
 export async function loadExports() {
   const [data, config, invoices] = await Promise.all([api("GET", "/api/exports"), api("GET", "/api/config"),
     api("GET", "/api/invoices")]);
-  if (state.tab !== "export") return;
+  if (!sheetVisible()) return;
   state.exports = data;
   state.exportTypes = config.invoice_types;
   state.invoices = invoices;
@@ -188,7 +190,7 @@ function columnsEditor(layout) {
   const source = el("select", { id: "export-add-source", "aria-label": "Column to add" },
     choices.map(s => el("option", { value: s.source, text: s.label })));
   const push = (column) => { layout.columns.push(column); markDirty(true); document.getElementById("export-add-source")?.focus(); };
-  return el("section", { class: "card" }, el("h2", { text: "Columns" }),
+  return el("section", { class: "card" }, el("h4", { text: "Columns" }),
     layout.columns.length ? el("ol", { id: "export-columns", class: "export-columns" },
       layout.columns.map((column, index) => columnRow(layout, column, index)))
       : el("p", { class: "muted", text: "No columns yet. Add the columns of your funder's sheet in their order." }),
@@ -237,7 +239,7 @@ function selectionQuery() {
 }
 
 function focusMode(mode) {
-  document.querySelector(`#panel-export input[name="export-mode"][value="${mode}"]`)?.focus();
+  document.querySelector(`#panel-export-layouts input[name="export-mode"][value="${mode}"]`)?.focus();
 }
 
 function selectionBox() {
@@ -301,7 +303,7 @@ async function loadPreview() {
     }
     return;
   }
-  if (request !== previewRequest || state.tab !== "export") return;
+  if (request !== previewRequest || !sheetVisible()) return;
   state.exportPreview = data;
   setCopyEnabled(true);
   const shown = Math.min(PREVIEW_ROWS, data.row_count);
@@ -356,18 +358,18 @@ function actions(layout) {
 }
 
 export function renderExport() {
-  const panel = document.getElementById("panel-export");
+  const panel = document.getElementById("panel-export-layouts");
   if (!state.exports) return;
   const layout = current();
   state.exportPreview = null;
   panel.replaceChildren(
-    el("div", { class: "section-head" }, el("div", {}, el("h1", { text: "Export" }),
+    el("div", { class: "section-head" }, el("div", {}, el("h3", { id: "export-layouts-title", text: "Funder sheet" }),
       el("p", { class: "muted", text: "Choose the columns of your funder's sheet, then copy the rows and paste them into it." }))),
     picker(),
     layout ? layoutOptions(layout) : null,
     layout ? columnsEditor(layout) : null,
     selectionBox(),
-    layout ? el("section", { class: "card" }, el("h2", { text: "Preview" }), actions(layout),
+    layout ? el("section", { class: "card" }, el("h4", { text: "Preview" }), actions(layout),
       el("p", { id: "export-preview-status", class: "small muted", role: "status", "aria-live": "polite",
         text: "Loading the preview…" }),
       el("div", { id: "export-preview" })) : null,

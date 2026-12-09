@@ -511,7 +511,7 @@ def setup_project(name="Asociación Ejemplo Sur"):
 
 def add_invoice(slug, invoice_id, type_id="INVOICE", confirm=True, lines=None, number="F-001", day="15/03/2025",
                 total="1.311.914", currency="XAF", supplier="Proveedor Ejemplo SL", **extra):
-    folder, _ = common.set_dirs(slug, "invoices")
+    folder = common.project_dir(slug) / "invoices"
     folder.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (60, 80), "white").save(folder / f"{invoice_id}.png")
     values = {"supplier": supplier, "invoice_number": number, "invoice_date": day, "total_amount": total,
@@ -520,7 +520,7 @@ def add_invoice(slug, invoice_id, type_id="INVOICE", confirm=True, lines=None, n
         values = {VIA_NAMES[k]: v for k, v in values.items()}
     values |= extra
     draft = {"type_id": type_id, "fields": {k: {"value": v, "status": "found"} for k, v in values.items() if v is not None}}
-    results.save(slug, invoice_id, draft, "invoices")
+    results.save(slug, invoice_id, draft)
     if confirm:
         body = {"status": "confirmed", "revision": results.detail_state(slug, invoice_id)["revision"]}
         if lines:
@@ -667,7 +667,7 @@ def test_draft_layout_preview_by_post_writes_nothing(http):
 def test_unchecked_invoice_picked_by_id_is_left_out(http):
     slug = setup_project()
     add_invoice(slug, "f-1", number="F-1")
-    folder, _ = common.set_dirs(slug, "invoices")
+    folder = common.project_dir(slug) / "invoices"
     Image.new("RGB", (60, 80), "white").save(folder / "sin-revisar.png")
     data = ok(http(f"/api/exports/rows?project={slug}&layout=expense-list&invoices=f-1,sin-revisar")).json()
     assert data["row_count"] == 1 and data["left_out"] == 1

@@ -29,7 +29,7 @@ from openpyxl.utils import get_column_letter
 from checks import final_fields, record_for_display
 from common import (
     WorkspaceError, check_id, current_project, describe_changes, invoice_files, load_config, load_json, log,
-    now_iso, print_json, project_dir, rel, result_path, save_json, set_dirs, slugify,
+    now_iso, print_json, project_dir, rel, result_path, save_json, slugify,
 )
 from expenses import EXPORT_KEYS, expense_lines, export_map
 from values import parse_date, parse_decimal, parse_percent
@@ -470,7 +470,7 @@ def main() -> int:
         elif args.command == "tsv":
             sys.stdout.write(to_tsv(table, header=not args.no_header))
         else:
-            _, results_dir = set_dirs(slug, "invoices")
+            results_dir = project_dir(slug) / "results"
             path = results_dir / f"export-{layout['id']}-{datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.xlsx"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(to_xlsx(table, layout["name"]))

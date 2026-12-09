@@ -22,13 +22,13 @@ Work from the repository root.
    - Fill `hint` with where to look: which document in the bundle (invoice, receipt, funds request, bank statement) and where on it.
    - Fill `reason` with what in the guideline asks for this, in one sentence.
    - `source` must name the file, the page and, if there is one, the section, or be `Project information`.
-   - Skip anything already covered by a confirmed rule.
+   - Check existing confirmed, proposed and rejected rules and the rest of this batch. The tool reports matching type and name as skipped, including rejected rules. Tell the person which matches need review before reopening; do not silently drop possible revisions or change rejected rules.
 7. Save the list to `projects/<project>/work/proposed-rules.json` and run `./.tools/uv run tools/rules.py propose <that file>`. Fix any problems it reports.
 8. Propose project details. When the project information states the project start or end date, the local currency, the reporting currency or the exchange rate, and the project details are empty or differ:
    - Run `./.tools/uv run tools/proposals.py list` first and skip details that already wait for approval.
    - Draft one change with `"kind": "project"`, `"target": "project"`, the `changes` (`period_start` and `period_end` as `YYYY-MM-DD`, both dates together when both are stated; `currency`; `reporting_currency` as a three-letter code such as `EUR`; `exchange_rate` as the units of local currency for 1 euro, written as stated, for example `655,957`), a one-sentence `reason` quoting the project information and `"evidence": ["Project information"]`.
    - Save it as a list to `projects/<project>/work/proposed-project-details.json` and run `./.tools/uv run tools/proposals.py propose <that file>`. Fix any problems it reports.
    - If a date, currency or exchange rate is ambiguous (for example the rate is given the other way round, euros per unit of local currency, or several rates are mentioned), ask the person instead of guessing.
-9. Reply with a short list of the proposed rules and project details in plain words, and ask the person to approve or reject each one on the workspace page: they appear under "Waiting for your approval" at the top of Project setup. Nothing is applied until someone approves it.
+9. Reply with a short list of proposed rules, project details and skipped matches in plain words, and ask the person to review them under Project setup → Inbox. They can edit and confirm one item or use Confirm all for the displayed items. Nothing is applied until someone confirms it, and invoices cannot be checked while the Inbox has items.
 
 Do not change rules that are already confirmed. Never edit the project details yourself: propose them.

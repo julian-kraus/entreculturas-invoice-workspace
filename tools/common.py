@@ -10,14 +10,15 @@ import tempfile
 import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECTS = ROOT / "projects"
 WORKSPACE_FILE = ROOT / "workspace.json"
+PDFIUM_LOCK = Lock()
 
 INVOICE_SUFFIXES = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
-SETS = ("invoices", "evaluation")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,80}$")
 
 
@@ -110,18 +111,10 @@ def project_dir(slug: str) -> Path:
     return PROJECTS / check_id(slug, "project")
 
 
-def set_dirs(slug: str, which: str) -> tuple[Path, Path]:
-    """Return (folder with invoice files, folder with results) for 'invoices' or 'evaluation'."""
-    if which not in SETS:
-        raise WorkspaceError(f"Unknown set '{which}'.")
+def invoice_files(slug: str) -> dict[str, Path]:
     base = project_dir(slug)
-    if which == "invoices":
-        return base / "invoices", base / "results"
-    return base / "evaluation" / "invoices", base / "evaluation" / "latest"
-
-
-def invoice_files(slug: str, which: str = "invoices") -> dict[str, Path]:
-    folder, results = set_dirs(slug, which)
+    folder = base / "invoices"
+    results = base / "results"
     if not folder.exists():
         return {}
     groups: dict[str, list[Path]] = {}
@@ -129,26 +122,21 @@ def invoice_files(slug: str, which: str = "invoices") -> dict[str, Path]:
         if path.suffix.lower() in INVOICE_SUFFIXES and path.is_file():
             groups.setdefault(slugify(path.stem), []).append(path)
 
-    # The evaluation set can contain only one of a pair of same-stem originals.
-    # Keep its ID even after evaluation/latest is cleared for the next run.
-    if which == "evaluation":
-        originals = {p.name: key for key, p in invoice_files(slug).items()}
-    else:
-        originals = {}
     files = {}
-    reserved = set(groups) | set(originals.values())
+    reserved = set(groups)
     for stem, paths in groups.items():
         recorded = load_json(folder / ".upload-names" / f"{stem}.json", {}) or {}
         preferred = recorded.get("file")
         if len(paths) > 1 and not preferred:
-            previous = load_json(results / f"{stem}.json", {}) or {}
-            preferred = previous.get("file")
+            try:
+                previous = load_json(results / f"{stem}.json", {}) or {}
+            except (ValueError, OSError):
+                previous = {}
+            preferred = previous.get("file") if isinstance(previous, dict) else None
         owner = next((p for p in paths if p.name == preferred), paths[-1])
         for path in paths:
-            key = originals.get(path.name)
-            if key is None and path == owner and (which != "evaluation" or stem not in originals.values()):
-                key = stem
-            if key is None:
+            key = stem
+            if path != owner:
                 # Older versions indexed by stem alone. Keep their original entry
                 # and give every shadowed file a repeatable, filename-based ID.
                 digest = hashlib.sha256(path.name.encode()).hexdigest()
@@ -160,27 +148,53 @@ def invoice_files(slug: str, which: str = "invoices") -> dict[str, Path]:
     return files
 
 
-def invoice_display_name(slug: str, invoice_id: str, which: str = "invoices", *, source: Path | None = None) -> str:
-    source = source or invoice_path(slug, invoice_id, which)
-    folder, _ = set_dirs(slug, "invoices")
+
+def ambiguous_invoice_ids(slug: str) -> set[str]:
+    """Find legacy same-stem invoices whose unreadable result cannot identify its source."""
+    base = project_dir(slug)
+    files = invoice_files(slug)
+    groups: dict[str, list[tuple[str, Path]]] = {}
+    for invoice_id, path in files.items():
+        groups.setdefault(slugify(path.stem), []).append((invoice_id, path))
+    ambiguous = set()
+    for stem, entries in groups.items():
+        if len(entries) < 2:
+            continue
+        recorded = load_json(base / "invoices" / ".upload-names" / f"{stem}.json", {}) or {}
+        if isinstance(recorded, dict) and recorded.get("file") in {path.name for _, path in entries}:
+            continue
+        result = base / "results" / f"{stem}.json"
+        if not result.exists():
+            continue
+        try:
+            value = load_json(result)
+        except (ValueError, OSError):
+            value = None
+        if not isinstance(value, dict) or value.get("file") not in {path.name for _, path in entries}:
+            ambiguous.update(invoice_id for invoice_id, _ in entries)
+    return ambiguous
+
+
+def invoice_display_name(slug: str, invoice_id: str, *, source: Path | None = None) -> str:
+    source = source or invoice_path(slug, invoice_id)
+    folder = project_dir(slug) / "invoices"
     meta = load_json(folder / ".upload-names" / f"{check_id(invoice_id, 'invoice')}.json", {}) or {}
     return meta.get("original", source.name) if meta.get("file") == source.name else source.name
 
 
-def invoice_path(slug: str, invoice_id: str, which: str = "invoices") -> Path:
-    files = invoice_files(slug, which)
+def invoice_path(slug: str, invoice_id: str) -> Path:
+    files = invoice_files(slug)
     if invoice_id not in files:
         raise WorkspaceError(f"No invoice '{invoice_id}' in this project.")
     return files[invoice_id]
 
 
-def result_path(slug: str, invoice_id: str, which: str = "invoices") -> Path:
-    _, results = set_dirs(slug, which)
-    return results / f"{check_id(invoice_id, 'invoice')}.json"
+def result_path(slug: str, invoice_id: str) -> Path:
+    return project_dir(slug) / "results" / f"{check_id(invoice_id, 'invoice')}.json"
 
 
-def work_dir(slug: str, invoice_id: str, which: str = "invoices") -> Path:
-    return project_dir(slug) / "work" / which / check_id(invoice_id, "invoice")
+def work_dir(slug: str, invoice_id: str) -> Path:
+    return project_dir(slug) / "work" / "invoices" / check_id(invoice_id, "invoice")
 
 
 def load_config(slug: str) -> dict:
