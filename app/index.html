@@ -59,6 +59,10 @@
   <form method="dialog" id="new-project-form">
     <h2>New project</h2>
     <label>Name <input id="new-project-name" required></label>
+    <label>Project information (optional)
+      <textarea id="new-project-notes" rows="5" aria-describedby="new-project-notes-hint"></textarea>
+      <span class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on.</span>
+    </label>
     <label>Start from the types and rules of
       <select id="new-project-copy"><option value="">Standard invoice fields</option></select>
     </label>

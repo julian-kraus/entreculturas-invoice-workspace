@@ -235,6 +235,9 @@ function projectView() {
       el("label", {}, "Project start", bind(p, "period_start", el("input", { type: "date", value: p.period_start || "" }))),
       el("label", {}, "Project end", bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" }))),
       el("label", {}, "Main currency", bind(p, "currency", el("input", { value: p.currency || "" })))),
+    el("label", {}, "Project information",
+      bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" })),
+      el("span", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." })),
     saveBar(["project"]));
 }
 

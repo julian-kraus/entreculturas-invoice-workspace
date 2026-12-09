@@ -119,6 +119,7 @@ function wire() {
     try {
       const file = document.getElementById("new-project-file").files[0];
       const name = document.getElementById("new-project-name").value;
+      const notes = document.getElementById("new-project-notes").value;
       const form = event.currentTarget;
       const submit = form.querySelector("[type=submit]");
       submit.disabled = true;
@@ -128,9 +129,9 @@ function wire() {
           if (file) {
             let setup;
             try { setup = JSON.parse(await file.text()); } catch { throw new Error("The setup file could not be read."); }
-            created = await api("POST", "/api/project/import", { name, setup });
+            created = await api("POST", "/api/project/import", { name, setup, notes });
           } else {
-            created = await api("POST", "/api/project/create", { name, copy_rules_from: document.getElementById("new-project-copy").value });
+            created = await api("POST", "/api/project/create", { name, notes, copy_rules_from: document.getElementById("new-project-copy").value });
           }
           dialog.close();
           form.reset();

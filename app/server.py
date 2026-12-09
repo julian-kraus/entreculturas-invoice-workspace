@@ -371,14 +371,14 @@ class Handler(BaseHTTPRequestHandler):
             if not name:
                 raise WorkspaceError("Give the project a name.")
             copy_from = body.get("copy_rules_from") or None
-            slug = create(name, check_id(copy_from, "project") if copy_from else None)
+            slug = create(name, check_id(copy_from, "project") if copy_from else None, body.get("notes"))
             set_current_project(slug)
             return self.send_json({"current": slug})
         if path == "/api/project/import":
             name = str(body.get("name", "")).strip()
             if not name:
                 raise WorkspaceError("Give the project a name.")
-            slug = import_setup(name, body.get("setup"))
+            slug = import_setup(name, body.get("setup"), body.get("notes"))
             set_current_project(slug)
             return self.send_json({"current": slug})
         slug = self.scoped_project(required=True)
@@ -434,6 +434,8 @@ class Handler(BaseHTTPRequestHandler):
             ids = [item.get("id") for item in value if isinstance(item, dict)]
             if len(ids) != len(value) or any(not i for i in ids) or len(set(ids)) != len(ids):
                 raise WorkspaceError("Every item needs its own id.")
+        if part == "project" and not isinstance(value.get("notes", ""), str):
+            raise WorkspaceError("Project information must be text.")
         file = project_dir(slug) / filename
         before = load_json(file, [] if kind is list else {})
         save_json(file, value)
