@@ -187,7 +187,7 @@ def before_after_pairs(value):
 def test_save_review_stores_normalized_lines_and_logs_them(project):
     import json
 
-    check(project)
+    check(project, "2000")  # the split amount (1.000,50) must fit in the invoice total
     review_with(project, lines=LINES, paid_in_reporting_currency=True)
     review = stored_review(project)
     assert review["lines"] == STORED_LINES
@@ -217,7 +217,7 @@ def test_default_line_is_stored_as_no_lines_key(project):
 def test_unchanged_lines_are_not_logged_as_changed(project):
     import json
 
-    check(project)
+    check(project, "2000")
     review_with(project, lines=LINES)
     first = next(e for e in common.read_history(project) if e["action"] == "review saved")
     assert any("Salario" in json.dumps(after, ensure_ascii=False) for _, after in before_after_pairs(first["detail"]))
@@ -251,10 +251,10 @@ def test_invalid_lines_are_rejected_and_file_unchanged(project, bad_line):
 
 
 def test_accept_recheck_keeps_lines_and_paid_in_eur_flag(project):
-    check(project)
-    review_with(project, lines=LINES, paid_in_reporting_currency=False, fields={"total_amount": "125"})
+    check(project, "2000")
+    review_with(project, lines=LINES, paid_in_reporting_currency=False, fields={"total_amount": "1250"})
     before = detail(project)
-    assert check(project, "130")["staged"]
+    assert check(project, "1300")["staged"]
     pending = detail(project)
     results.accept_recheck(project, "receipt", {"revision": before["revision"],
                                                 "candidate_revision": pending["candidate"]["revision"]})

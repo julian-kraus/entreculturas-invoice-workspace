@@ -38,7 +38,8 @@ from common import (
     project_dir, rel, result_path, save_json,
 )
 from expenses import (
-    detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines, serialize,
+    check_result_split, detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines,
+    serialize,
 )
 from marks import draw
 from report import summary_row
@@ -121,6 +122,7 @@ def preview_lines(slug: str, invoice_id: str, body: dict) -> dict:
     fields = body["fields"] if isinstance(body.get("fields"), dict) else review.get("fields") or {}
     result["review"] = {k: v for k, v in review.items() if k not in ("lines", "paid_in_reporting_currency")} \
         | {"fields": {k: v for k, v in fields.items() if k in known_fields}} | _expense_review(body, review)
+    check_result_split(result, config)
     return {"lines": serialize(expense_lines(result, config))}
 
 
@@ -223,6 +225,7 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         who = body.get("by") or "staff"
         result["review"] = {"fields": corrections, "rules": overrides, "status": status,
                             "by": who, "at": now_iso(), "note": body.get("note", "")} | expense
+        check_result_split(result, config)
         result = checked_result(slug, "invoices", result)
         staged = is_confirmed(previous) and status == "draft"
         publish(slug, invoice_id, "invoices", result, previous, stage=staged)

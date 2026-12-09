@@ -444,6 +444,57 @@ def test_lines_preview_computes_and_writes_nothing(api):
     assert path.read_bytes() == raw
 
 
+def api_error(call):
+    with pytest.raises(HTTPError) as caught:
+        call()
+    assert caught.value.code == 400
+    return json.loads(caught.value.read())["error"]
+
+
+def test_split_that_counts_the_invoice_twice_is_refused_on_save_and_preview(api):
+    slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
+    details = api(f"/api/config?project={slug}")["project"]
+    api(f"/api/config/project?project={slug}", {"value": details | {"exchange_rate": RATE}}, method="PUT")
+    checked_invoice(api, slug)
+    path = common.result_path(slug, "factura")
+    raw = path.read_bytes()
+    view = api(f"/api/result/factura?project={slug}")
+    no_amounts = [{"description": "Salario coordinadora", "amount": None, "percent": "60", "funder_percent": None},
+                  {"description": "Salario técnico", "amount": None, "percent": "50", "funder_percent": None}]
+    too_much = [{"description": "Salario coordinadora", "amount": "800.000", "percent": "100", "funder_percent": None},
+                {"description": "Salario técnico", "amount": "600.000", "percent": "100", "funder_percent": None}]
+    for lines, wording in ((no_amounts, "more than 100%"), (too_much, "more than the invoice total")):
+        preview_error = api_error(lambda: api(f"/api/result/factura/lines-preview?project={slug}", {"lines": lines}))
+        save_error = api_error(lambda: api(f"/api/result/factura/review?project={slug}",
+                                           {"status": "draft", "revision": view["revision"], "lines": lines}))
+        assert wording in preview_error
+        assert save_error == preview_error
+    assert path.read_bytes() == raw
+    # A reviewer correction of the invoice total is taken into account.
+    api(f"/api/result/factura/review?project={slug}", {"status": "draft", "revision": view["revision"],
+                                                       "fields": {"total_amount": "1.400.000"}, "lines": too_much})
+    assert len(api(f"/api/result/factura?project={slug}")["expense_lines"]) == 2
+
+
+def test_project_proposal_accepts_exchange_rate_as_a_number(workspace):
+    import proposals
+
+    slug = project.create("Asociación Ejemplo Sur", None)
+    for number in (655.957, 655):
+        assert proposals._project_problem({}, {"exchange_rate": number}, set()) is None
+    ids = proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": 655.957},
+                                    "reason": "The project information states the exchange rate.",
+                                    "evidence": ["Project information"]}])
+    proposals.decide(slug, ids[0], True)
+    assert common.load_json(project_file(slug))["exchange_rate"] == RATE
+    with pytest.raises(common.WorkspaceError, match="above 0"):
+        proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": 0},
+                                  "reason": "Test.", "evidence": []}])
+    with pytest.raises(common.WorkspaceError, match="can't be empty"):
+        proposals.propose(slug, [{"kind": "project", "target": "project", "changes": {"exchange_rate": " "},
+                                  "reason": "Test.", "evidence": []}])
+
+
 def test_api_review_saves_lines(api):
     slug = api("/api/project/create", {"name": "Asociación Ejemplo Sur"})["current"]
     checked_invoice(api, slug, total="1.250,00", currency="EUR")

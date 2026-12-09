@@ -71,7 +71,9 @@ def _project_problem(current: dict, changes: dict, taken: set) -> str | None:
         return f"another proposal already waits for approval on {sorted(taken & set(changes))}."
     if any(not _iso_date(changes[k]) for k in changes if k not in TEXT_KEYS):
         return "dates must be real dates written as YYYY-MM-DD."
-    empty = [k for k in TEXT_KEYS & set(changes) if not (isinstance(changes[k], str) and changes[k].strip())]
+    empty = [k for k in TEXT_KEYS & set(changes) if not (isinstance(changes[k], str) and changes[k].strip())
+             and not (k == "exchange_rate" and isinstance(changes[k], (int, float))
+                      and not isinstance(changes[k], bool))]
     if empty:
         return f"{sorted(empty)} can't be empty."
     try:

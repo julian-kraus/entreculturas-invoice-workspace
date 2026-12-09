@@ -157,10 +157,42 @@ def detected_paid_in_reporting(result: dict, config: dict) -> bool:
     name = export_map(config, result.get("type_id")).get("currency")
     currency = _value(final_fields(result), name)
     if currency is None:
+        # No currency on the invoice: it is in the project's local currency.
+        currency = config["project"].get("currency")
+    if currency is None or not str(currency).strip():
         return False
     text = str(currency).strip().lower()
     reporting = (config["project"].get("reporting_currency") or "EUR").strip().upper()
     return text.upper() == reporting or (reporting == "EUR" and text in EURO_NAMES)
+
+
+def invoice_total(result: dict, config: dict) -> Decimal | None:
+    """The invoice total as read or corrected, or None when it isn't known."""
+    name = export_map(config, result.get("type_id")).get("total_local")
+    return parse_decimal(_value(final_fields(result), name))
+
+
+def check_split(lines: list[dict] | None, total: Decimal | None) -> None:
+    """Refuse a split that charges the invoice more than once. Lines without their own amount each take
+    the whole invoice total at their %, so their % may add up to 100 at most; lines with their own amount
+    may add up to the invoice total at most."""
+    if not lines or len(lines) < 2:
+        return
+    percents = sum((_stored(line.get("percent")) or Decimal(0) for line in lines if line.get("amount") is None),
+                   Decimal(0))
+    if percents > 100:
+        raise WorkspaceError(f"The lines without their own amount charge {format_es(percents)}% of the invoice "
+                             "together, more than 100%. Lower their % or give each line its own amount.")
+    amounts = sum((_stored(line.get("amount")) or Decimal(0) for line in lines if line.get("amount") is not None),
+                  Decimal(0))
+    if total is not None and amounts > total:
+        raise WorkspaceError(f"The amounts of the lines add up to {format_es(amounts)}, more than the invoice total "
+                             f"of {format_es(total)}. Check the amounts.")
+
+
+def check_result_split(result: dict, config: dict) -> None:
+    """check_split for the lines in a result's review, against its invoice total."""
+    check_split((result.get("review") or {}).get("lines"), invoice_total(result, config))
 
 
 def _stored(value) -> Decimal | None:

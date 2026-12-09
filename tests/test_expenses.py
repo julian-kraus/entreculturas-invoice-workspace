@@ -196,6 +196,29 @@ def test_eur_invoice_is_detected_and_skips_the_rate(expenses, currency):
     assert line["imputed_eur"] == Decimal("1250.00")
 
 
+def test_invoice_without_currency_uses_the_project_currency(expenses):
+    cfg = config(rate="")
+    cfg["project"]["currency"] = "EUR"
+    line = expenses.expense_lines(result(total="1.250,00", currency=None), cfg)[0]
+    assert line["paid_in_reporting_currency"] is True
+    assert line["total_eur"] == Decimal("1250.00")
+    cfg["project"]["currency"] = "euros"
+    assert expenses.detected_paid_in_reporting(result(total="1.250,00", currency=None), cfg) is True
+    cfg["project"]["currency"] = "XAF"
+    assert expenses.detected_paid_in_reporting(result(total="1.250,00", currency=None), cfg) is False
+    cfg["project"].pop("currency")
+    assert expenses.detected_paid_in_reporting(result(total="1.250,00", currency=None), cfg) is False
+    # A currency on the invoice still wins over the project currency.
+    cfg["project"]["currency"] = "EUR"
+    assert expenses.detected_paid_in_reporting(result(total="1.250,00", currency="XAF"), cfg) is False
+    # Other reporting currencies compare by code only.
+    cfg = config(rate="", reporting="USD")
+    cfg["project"]["currency"] = "usd"
+    assert expenses.detected_paid_in_reporting(result(total="100", currency=None), cfg) is True
+    cfg["project"]["currency"] = "EUR"
+    assert expenses.detected_paid_in_reporting(result(total="100", currency=None), cfg) is False
+
+
 def test_old_project_without_reporting_currency_treats_eur_as_reporting(expenses):
     line = expenses.expense_lines(result(total="1.250,00", currency="EUR"), config(reporting=None))[0]
     assert line["paid_in_reporting_currency"] is True
@@ -250,6 +273,43 @@ def test_invoice_split_into_several_lines(expenses):
     assert third["share_percent"] == Decimal("10")
     assert third["imputed_eur"] == Decimal("200.00")
     assert third["funder_amount"] is None and third["other_amount"] is None
+
+
+def split(*lines):
+    return [{"description": None, "amount": amount, "percent": percent, "funder_percent": None}
+            for amount, percent in lines]
+
+
+def test_lines_without_amount_may_not_charge_more_than_the_whole_invoice(expenses):
+    # Two lines without their own amount both take the full invoice total: 60% + 50% would charge 110%.
+    with pytest.raises(expenses.WorkspaceError, match="more than 100%"):
+        expenses.check_split(split((None, "60"), (None, "50")), Decimal("1311914"))
+    with pytest.raises(expenses.WorkspaceError, match="more than 100%"):
+        expenses.check_split(split((None, "60"), (None, "50")), None)
+    expenses.check_split(split((None, "60"), (None, "40")), Decimal("1311914"))
+    # Lines with their own amount don't count towards the 100%.
+    expenses.check_split(split((None, "100"), ("1000", "100")), Decimal("1311914"))
+
+
+def test_line_amounts_may_not_add_up_to_more_than_the_invoice_total(expenses):
+    with pytest.raises(expenses.WorkspaceError, match="more than the invoice total"):
+        expenses.check_split(split(("800000", "100"), ("600000", "100")), Decimal("1311914"))
+    expenses.check_split(split(("800000", "100"), ("511914", "100")), Decimal("1311914"))
+    expenses.check_split(split(("800000", "100"), ("600000", "100")), None)  # total unknown: nothing to compare
+
+
+def test_one_line_is_never_refused_by_the_split_check(expenses):
+    expenses.check_split(split(("2000000", "100")), Decimal("1311914"))
+    expenses.check_split(None, Decimal("1311914"))
+
+
+def test_split_check_reads_the_invoice_total_from_the_result(expenses):
+    review = {"status": "confirmed", "lines": split(("800000", "100"), ("600000", "100"))}
+    with pytest.raises(expenses.WorkspaceError, match="more than the invoice total"):
+        expenses.check_result_split(result(review=review), config())
+    review = {"status": "confirmed", "lines": split(("800000", "100"), ("600000", "100")),
+              "fields": {"total_amount": "1.500.000"}}
+    expenses.check_result_split(result(review=review), config())
 
 
 @pytest.mark.parametrize("funder_percent", ["33.33", "66.67", "50", "12.5", "0", "100"])
