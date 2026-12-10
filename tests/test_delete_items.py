@@ -1062,3 +1062,13 @@ def test_a_switched_off_invoice_number_warns_in_neither_direction(demo, api):
     results.save(SLUG, "receipt-b", reading())
     stored = common.load_json(common.result_path(demo, "receipt-b"))
     assert "DUPLICATE_NUMBER" not in [f["rule_id"] for f in stored["rule_results"]]
+
+
+@pytest.mark.parametrize("damaged", ["{broken", '"text"'])
+def test_an_invoice_with_a_damaged_result_can_be_deleted(demo, damaged):
+    check()
+    common.result_path(demo, "receipt-a").write_text(damaged, encoding="utf-8")
+    remove("invoice", "receipt-a")
+    assert not common.invoice_files(demo)
+    assert not common.result_path(demo, "receipt-a").exists()
+    assert deletion_entries("invoice deleted")

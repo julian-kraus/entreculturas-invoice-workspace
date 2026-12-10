@@ -180,8 +180,9 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
 
 
 def _delete_invoice(slug: str, item_id: str, who: str) -> dict:
-    reconcile_effects(slug, item_id)  # write a review's History entry and tip before its result goes
     source, stored = _invoice(slug, item_id)
+    if stored is not None:
+        reconcile_effects(slug, item_id)  # write a review's History entry and tip before its result goes
     stored = stored or {}
     review = stored.get("review") or {}
     name = invoice_display_name(slug, item_id, source=source)
