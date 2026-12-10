@@ -23,8 +23,8 @@ FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", 
 SUMMARY_COLUMNS = ["Invoice", "File", "Type", "Status", "Date", "Total", "Currency", "Failed rules", "Reviewed", "Rules checked"]
 
 
-def summary_row(result: dict, type_names: dict) -> list:
-    fields = final_fields(result)
+def summary_row(result: dict, type_names: dict, config: dict | None = None) -> list:
+    fields = visible_fields(result, config) if config else final_fields(result)
     failed = [o["name"] for o in result.get("rule_results", []) if o["outcome"] == "failed"]
     return [
         result["invoice"], result.get("display_file", result.get("file")), type_names.get(result["type_id"], result["type_id"]),
@@ -124,7 +124,7 @@ def build(slug: str, who: str = "assistant") -> str:
     fields_sheet.append(["Invoice", "Field", "Value", "Status", "Corrected by reviewer"])
     for result in results:
         fields = visible_fields(result, config)
-        summary.append(summary_row(result, type_names))
+        summary.append(summary_row(result, type_names, config))
         register.append(register_row(result, config))
         fill = FILLS.get(result.get("status"))
         if fill:

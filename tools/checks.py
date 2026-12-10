@@ -221,6 +221,7 @@ def record_for_display(stored: dict | None) -> dict | None:
 
 
 def checked_result(slug: str, result: dict) -> dict:
+    from expenses import switched_off  # expenses reads corrected values from this module
     config = load_config(slug)
     problems = validate(result, config)
     if problems:
@@ -238,7 +239,8 @@ def checked_result(slug: str, result: dict) -> dict:
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' cannot be read. Resolve it before checking.") from error
         if not isinstance(other, dict):
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' is invalid. Resolve it before checking.")
-        number = _field_value(final_fields(other), "invoice_number")
+        hidden = switched_off(config, other.get("type_id"))
+        number = None if "invoice_number" in hidden else _field_value(final_fields(other), "invoice_number")
         if number:
             duplicates.setdefault(plain(number), []).append(path.stem)
     return result | evaluate(result, config, duplicates)

@@ -94,7 +94,7 @@ def detail_state(slug: str, invoice_id: str) -> dict:
     row = None
     if is_confirmed(result):
         types = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
-        row = summary_row(result, types)
+        row = summary_row(result, types, config)
     candidate = stored.get("pending_recheck")
     if candidate:
         candidate = candidate | {"origin": candidate.get("origin", "unknown"), "result": record_for_display(candidate["result"])}

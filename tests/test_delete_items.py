@@ -1030,3 +1030,35 @@ def test_setup_import_checks_in_use_flags(workspace):
                  "fields": fields, "rules": RULES, "learnings": LEARNINGS}
         with pytest.raises(common.WorkspaceError):
             project.import_setup("Importado Ejemplo", setup)
+
+
+# -- audit round 3 -----------------------------------------------------------------------
+
+def test_the_page_cannot_reuse_a_deleted_id(demo, api):
+    deleted = item("rules", "R_STAMP")
+    remove("rule", "R_STAMP")
+    assert "R_STAMP" in api(f"/api/config?project={demo}")["retired_ids"]
+    rules = items("rules") + [deleted | {"name": "A new rule"}]
+    api_error(lambda: api(f"/api/config/rules?project={demo}", {"value": rules}, method="PUT"))
+    assert "R_STAMP" not in ids("rules")
+
+
+def test_report_summary_leaves_switched_off_fields_empty(demo, api):
+    check()
+    stored = results.detail_state(demo, "receipt-a")["result"]
+    assert report.summary_row(stored, {"DOC": "Documento"}, common.load_config(demo))[
+        report.SUMMARY_COLUMNS.index("Currency")] == "XAF"
+    fields = [f | {"export_key": ""} if f["id"] == "F_CUR" else f for f in items("fields")]
+    api(f"/api/config/fields?project={demo}", {"value": fields}, method="PUT")
+    switch_field(api, "F_CUR", False)
+    row = report.summary_row(stored, {"DOC": "Documento"}, common.load_config(demo))
+    assert row[report.SUMMARY_COLUMNS.index("Currency")] is None
+
+
+def test_a_switched_off_invoice_number_warns_in_neither_direction(demo, api):
+    upload("receipt-b.png", api)
+    check()
+    switch_field(api, "F_NUM", False)
+    results.save(SLUG, "receipt-b", reading())
+    stored = common.load_json(common.result_path(demo, "receipt-b"))
+    assert "DUPLICATE_NUMBER" not in [f["rule_id"] for f in stored["rule_results"]]

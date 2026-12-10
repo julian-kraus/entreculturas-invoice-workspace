@@ -37,7 +37,7 @@ import deletion  # noqa: E402
 import detect_rules  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
-    load_config, load_json, log, now_iso, project_dir, read_history, result_path, save_json,
+    load_config, load_json, log, now_iso, project_dir, read_history, result_path, retired_ids, save_json,
     set_current_project, slugify, storage_slug, work_dir,
 )
 from export import (  # noqa: E402
@@ -437,6 +437,7 @@ class Handler(BaseHTTPRequestHandler):
                 if "inbox" in query:
                     config["pending_changes"] = pending_proposals(slug)
             config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*") if p.is_file())
+            config["retired_ids"] = sorted(retired_ids(slug))
             config["export_keys"] = [{"key": key, "label": label} for key, label in EXPORT_KEYS.items()]
             config["standard_fields"] = STANDARD_FIELDS
             config["default_export_keys"] = DEFAULT_EXPORT_KEYS
@@ -638,8 +639,11 @@ class Handler(BaseHTTPRequestHandler):
             before = load_json(file, [] if kind is list else {})
             if "expected" in body and before != body["expected"]:
                 raise WorkspaceError("Someone changed this setup. Reopen Project setup to review the latest version.")
-            if kind is list and {i.get("id") for i in before if isinstance(i, dict)} - set(ids):
+            old_ids = {i.get("id") for i in before if isinstance(i, dict)} if kind is list else set()
+            if kind is list and old_ids - set(ids):
                 raise WorkspaceError("Saving can't remove items. Use Delete on the item instead.")
+            if kind is list and (set(ids) - old_ids) & retired_ids(slug):
+                raise WorkspaceError("A deleted item used the same name before. Reload the page and add it again.")
             save_json(file, value)
             changes = describe_changes(before, value)
             if changes["changed"]:

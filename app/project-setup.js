@@ -720,7 +720,7 @@ function addButton(part) {
 function newItem(part) {
   if (part === "rules") {
     let number = 1;
-    const ids = new Set(state.draft.rules.map(rule => rule.id));
+    const ids = new Set([...state.draft.rules.map(rule => rule.id), ...(state.config.retired_ids || [])]);
     while (ids.has(`M${String(number).padStart(3, "0")}`)) number++;
     return { id: `M${String(number).padStart(3, "0")}`, type_id: state.typeFilter || "ALL", name: "", check: "visual",
       field: null, value: "", severity: "error", description: "", hint: "", source: "", status: "proposed", enabled: true };
@@ -734,13 +734,14 @@ function assignDefinitionId(item, part, existing) {
   const name = field ? item.label : item.name;
   const base = name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || (field ? "field" : "type");
   const prefix = field ? base : base.toUpperCase();
-  const taken = new Set(existing.map(i => field ? i.name : i.id));
+  const retired = new Set(state.config.retired_ids || []);
+  const taken = new Set([...existing.map(i => field ? i.name : i.id), ...(field ? [] : retired)]);
   let technical = prefix;
   let suffix = 1;
   while (taken.has(technical)) technical = `${prefix}_${++suffix}`;
   if (field) {
     let n = existing.length + 1;
-    while (existing.some(i => i.id === `F${n}`)) n++;
+    while (existing.some(i => i.id === `F${n}`) || retired.has(`F${n}`)) n++;
     item.id = `F${n}`;
     item.name = technical;
   } else item.id = technical;

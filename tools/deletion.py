@@ -280,7 +280,7 @@ def _impact_field(slug: str, item_id: str) -> dict:
         impact["blocked"].append(f"The rule '{rule.get('name') or rule['id']}' checks this field. "
                                  "Change or delete that rule first.")
     name = field.get("name")
-    # A reading lists every field of its type, found or not, so any checked invoice of the type uses it.
+    # A reading that lists the field, even without a value, needs it to stay defined for the type.
     used = _count(slug, lambda stored: stored.get("type_id") == field.get("type_id") and (
         name in (stored.get("fields") or {}) or name in ((stored.get("review") or {}).get("fields") or {})))
     if used:
