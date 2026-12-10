@@ -1,0 +1,886 @@
+"""#11 deleting items from the workspace page: invoices, guidelines, rules, invoice types, fields and tips.
+
+Acceptance tests written against the planned interface (tools/deletion.py and the /api/delete routes do not
+exist yet). Invented data only.
+"""
+
+import base64
+import importlib
+import json
+import sys
+import threading
+from io import BytesIO
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+import pytest
+from openpyxl import load_workbook
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app")]
+
+import common  # noqa: E402
+import detect_rules  # noqa: E402
+import export  # noqa: E402
+import project  # noqa: E402
+import proposals  # noqa: E402
+import report  # noqa: E402
+import results  # noqa: E402
+import server  # noqa: E402
+
+SLUG = "demo"
+SETUP_FORMAT = "invoice-workspace-setup/1"
+KINDS = ("invoice", "guideline", "rule", "invoice_type", "field", "tip")
+IMPACT_KEYS = {"kind", "id", "name", "blocked", "offer_switch_off", "also_deleted", "kept", "needs_checkbox",
+               "expected"}
+SUPPLIER = "Proveedor Ejemplo SL"
+TOTAL = "100,00"
+REFERENCE = "REF-7"
+
+
+class _LazyModule:
+    """Import tools/deletion.py on first use, so a missing module fails each test body, not the whole run."""
+
+    def __getattr__(self, name):
+        return getattr(importlib.import_module("deletion"), name)
+
+
+deletion = _LazyModule()
+
+
+# -- fixtures ------------------------------------------------------------------------
+
+@pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    monkeypatch.delenv("INVOICE_PROJECT", raising=False)
+    monkeypatch.setattr(common, "ROOT", tmp_path)
+    monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
+    monkeypatch.setattr(common, "WORKSPACE_FILE", tmp_path / "workspace.json")
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    monkeypatch.setattr(server, "PROJECTS", common.PROJECTS)
+    return tmp_path
+
+
+@pytest.fixture
+def api(workspace):
+    http = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+
+    def call(path, data=None, method=None):
+        raw = json.dumps(data).encode() if data is not None else None
+        request = Request(f"http://127.0.0.1:{http.server_port}{path}", data=raw, method=method,
+                          headers={"Content-Type": "application/json"})
+        with urlopen(request, timeout=5) as response:
+            if response.headers.get_content_type() == "application/json":
+                return json.load(response)
+            return response.read()
+
+    try:
+        yield call
+    finally:
+        http.shutdown()
+        thread.join(timeout=3)
+        http.server_close()
+
+
+def image_upload(name, fmt="PNG", colour="white"):
+    buf = BytesIO()
+    Image.new("RGB", (90, 120), colour).save(buf, fmt)
+    return {"name": name, "data": base64.b64encode(buf.getvalue()).decode()}
+
+
+def text_upload(name, text):
+    return {"name": name, "data": base64.b64encode(text.encode("utf-8")).decode()}
+
+
+INVOICE_TYPES = [
+    {"id": "DOC", "name": "Documento", "enabled": True},
+    {"id": "OTRO", "name": "Otro gasto", "enabled": True},
+    {"id": "VACIO", "name": "Tipo sin uso", "enabled": True},
+]
+FIELDS = [
+    {"id": "F_SUP", "type_id": "DOC", "name": "supplier", "label": "Supplier", "kind": "text", "required": False},
+    {"id": "F_NUM", "type_id": "DOC", "name": "invoice_number", "label": "Invoice number", "kind": "text",
+     "required": False},
+    {"id": "F_TOT", "type_id": "DOC", "name": "total_amount", "label": "Total amount", "kind": "amount",
+     "required": False},
+    {"id": "F_CUR", "type_id": "DOC", "name": "currency", "label": "Currency", "kind": "text", "required": False},
+    {"id": "F_REF", "type_id": "DOC", "name": "reference", "label": "Reference", "kind": "text", "required": False},
+    {"id": "F_NOTE", "type_id": "DOC", "name": "internal_note", "label": "Internal note", "kind": "text",
+     "required": False},
+    {"id": "O_TOT", "type_id": "OTRO", "name": "total_amount", "label": "Ticket total", "kind": "amount",
+     "required": False},
+    {"id": "O_REF", "type_id": "OTRO", "name": "ticket_reference", "label": "Ticket reference", "kind": "text",
+     "required": False},
+]
+RULES = [
+    {"id": "R_TOT", "type_id": "DOC", "name": "Total present", "check": "required", "field": "total_amount",
+     "severity": "error", "status": "confirmed", "enabled": True, "source": "guia-ejemplo.txt, page 2"},
+    {"id": "R_STAMP", "type_id": "DOC", "name": "Funding stamp visible", "check": "visual", "severity": "error",
+     "status": "confirmed", "enabled": True},
+    {"id": "R_OLD", "type_id": "DOC", "name": "Old visual rule", "check": "visual", "severity": "warning",
+     "status": "rejected", "enabled": True},
+    {"id": "R_ALL", "type_id": "ALL", "name": "Signed by the organisation", "check": "visual", "severity": "error",
+     "status": "confirmed", "enabled": True},
+    {"id": "O_R1", "type_id": "OTRO", "name": "Ticket total present", "check": "required", "field": "total_amount",
+     "severity": "error", "status": "confirmed", "enabled": True},
+    {"id": "O_R2", "type_id": "OTRO", "name": "Ticket stamped", "check": "visual", "severity": "warning",
+     "status": "confirmed", "enabled": True},
+]
+LEARNINGS = [
+    {"id": "L001", "text": "Look for the stamp in the lower corner.", "type_id": "DOC", "active": True},
+    {"id": "L002", "text": "Tickets show the total at the bottom.", "type_id": "OTRO", "active": True},
+]
+
+
+@pytest.fixture
+def demo(api, workspace):
+    """A project with three invoice types, fields, rules and tips, and one uploaded invoice (receipt-a)."""
+    slug = project.create("Demo", None)
+    assert slug == SLUG
+    base = common.project_dir(slug)
+    common.save_json(base / "project.json", {
+        "name": "Demo", "funder": "", "period_start": "2025-01-01", "period_end": "2025-12-31",
+        "currency": "XAF", "reporting_currency": "EUR", "exchange_rate": "655.957", "notes": ""})
+    common.save_json(base / "invoice_types.json", INVOICE_TYPES)
+    common.save_json(base / "fields.json", FIELDS)
+    common.save_json(base / "rules.json", RULES)
+    common.save_json(base / "learnings.json", LEARNINGS)
+    common.set_current_project(slug)
+    upload("receipt-a.png", api)
+    return slug
+
+
+def upload(name, api, slug=SLUG):
+    saved = api(f"/api/invoices/upload?project={slug}", image_upload(name))
+    return saved["id"]
+
+
+def reading(reference=REFERENCE, stamp="pass"):
+    return {"type_id": "DOC", "fields": {
+        "supplier": {"value": SUPPLIER, "status": "found"},
+        "invoice_number": {"value": "F-001", "status": "found"},
+        "total_amount": {"value": TOTAL, "status": "found", "page": 1, "box": [0.6, 0.7, 0.9, 0.75]},
+        "currency": {"value": "XAF", "status": "found"},
+        "reference": {"value": reference, "status": "found"},
+    }, "visual": {"R_STAMP": {"verdict": stamp, "reason": "Stamp seen."},
+                  "R_ALL": {"verdict": "pass", "reason": "Signature seen."}}}
+
+
+def check(invoice_id="receipt-a", slug=SLUG, **kwargs):
+    return results.save(slug, invoice_id, reading(**kwargs))
+
+
+def revision(invoice_id="receipt-a", slug=SLUG):
+    return results.detail_state(slug, invoice_id)["revision"]
+
+
+def review(status, invoice_id="receipt-a", slug=SLUG, **extra):
+    return results.save_review(slug, invoice_id, {"status": status, "revision": revision(invoice_id, slug)} | extra)
+
+
+def base_dir(slug=SLUG):
+    return common.project_dir(slug)
+
+
+def config_file(part, slug=SLUG):
+    return base_dir(slug) / f"{part}.json"
+
+
+def items(part, slug=SLUG):
+    return common.load_json(config_file(part, slug), [])
+
+
+def ids(part, slug=SLUG):
+    return [item["id"] for item in items(part, slug)]
+
+
+def item(part, item_id, slug=SLUG):
+    return next(entry for entry in items(part, slug) if entry["id"] == item_id)
+
+
+def history_path(slug=SLUG):
+    return base_dir(slug) / "history.jsonl"
+
+
+def history_lines(slug=SLUG):
+    path = history_path(slug)
+    return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def deletion_entries(action, slug=SLUG):
+    return [entry for entry in map(json.loads, history_lines(slug)) if entry["action"] == action]
+
+
+def snapshot(workspace):
+    """Every file under the projects folder, with its bytes."""
+    root = workspace / "projects"
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def switch_field(api, field_id, enabled, slug=SLUG):
+    fields = items("fields", slug)
+    for field in fields:
+        if field["id"] == field_id:
+            field["enabled"] = enabled
+    api(f"/api/config/fields?project={slug}", {"value": fields}, method="PUT")
+
+
+def api_error(call):
+    with pytest.raises(HTTPError) as caught:
+        call()
+    assert caught.value.code == 400
+    body = json.loads(caught.value.read())
+    assert isinstance(body.get("error"), str) and body["error"]
+    return body["error"]
+
+
+def remove(kind, item_id, *, confirmed=False, slug=SLUG):
+    """Delete the way the page does: ask for the impact first, then send back what it returned."""
+    impact = deletion.impact(slug, kind, item_id)
+    return deletion.delete(slug, kind, item_id, expected=impact["expected"], confirmed=confirmed)
+
+
+# -- module surface ----------------------------------------------------------------
+
+def test_deletion_module_has_no_command_line():
+    source = (ROOT / "tools" / "deletion.py").read_text(encoding="utf-8")
+    assert "__main__" not in source
+    assert callable(deletion.impact) and callable(deletion.delete)
+
+
+@pytest.mark.parametrize("kind, item_id", [
+    ("invoice", "receipt-a"), ("guideline", "guia-ejemplo.txt"), ("rule", "R_STAMP"),
+    ("invoice_type", "VACIO"), ("field", "F_NOTE"), ("tip", "L001"),
+])
+def test_impact_describes_each_kind_in_plain_values(demo, api, kind, item_id):
+    api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
+    impact = deletion.impact(demo, kind, item_id)
+    assert IMPACT_KEYS <= set(impact)
+    assert (impact["kind"], impact["id"]) == (kind, item_id)
+    assert isinstance(impact["name"], str) and impact["name"].strip()
+    for key in ("blocked", "also_deleted", "kept"):
+        assert isinstance(impact[key], list) and all(isinstance(text, str) and text for text in impact[key])
+    assert impact["blocked"] == []
+    assert isinstance(impact["offer_switch_off"], bool) and impact["offer_switch_off"] is False
+    assert isinstance(impact["needs_checkbox"], bool)
+    json.dumps(impact["expected"])  # sent to the page and back
+
+
+def test_impact_uses_plain_display_names(demo, api):
+    api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
+    assert deletion.impact(demo, "invoice", "receipt-a")["name"] == "receipt-a.png"
+    assert deletion.impact(demo, "guideline", "guia-ejemplo.txt")["name"] == "guia-ejemplo.txt"
+    assert deletion.impact(demo, "rule", "R_STAMP")["name"] == "Funding stamp visible"
+    assert deletion.impact(demo, "invoice_type", "VACIO")["name"] == "Tipo sin uso"
+    assert deletion.impact(demo, "field", "F_NOTE")["name"] == "Internal note"
+
+
+def test_impact_writes_nothing(demo, api, workspace):
+    api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
+    check()
+    review("confirmed")
+    before, lines = snapshot(workspace), len(history_lines())
+    for kind, item_id in [("invoice", "receipt-a"), ("guideline", "guia-ejemplo.txt"), ("rule", "R_TOT"),
+                          ("rule", "R_STAMP"), ("invoice_type", "DOC"), ("invoice_type", "OTRO"),
+                          ("field", "F_TOT"), ("field", "F_NOTE"), ("tip", "L001")]:
+        deletion.impact(demo, kind, item_id)
+        api(f"/api/delete/impact?project={demo}&kind={kind}&id={quote(item_id, safe='')}")
+    assert len(history_lines()) == lines
+    assert snapshot(workspace) == before
+
+
+@pytest.mark.parametrize("kind, item_id", [
+    ("invoice", "missing"), ("guideline", "missing.pdf"), ("rule", "NOPE"), ("invoice_type", "NOPE"),
+    ("field", "NOPE"), ("tip", "NOPE"), ("budget", "R_TOT"), ("", "R_TOT"),
+])
+def test_unknown_kind_or_id_is_refused(demo, workspace, kind, item_id):
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.impact(demo, kind, item_id)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, kind, item_id, expected=None, confirmed=True)
+    assert snapshot(workspace) == before
+
+
+# -- invoices ------------------------------------------------------------------------
+
+def invoice_traces(invoice_id="receipt-a", slug=SLUG):
+    base = base_dir(slug)
+    return {
+        "result": base / "results" / f"{invoice_id}.json",
+        "archive": base / "results" / "archive" / invoice_id,
+        "marked": base / "results" / "marked" / invoice_id,
+        "work": base / "work" / "invoices" / invoice_id,
+        "upload name": base / "invoices" / ".upload-names" / f"{invoice_id}.json",
+    }
+
+
+def test_unchecked_invoice_is_deleted_without_checkbox(demo, api):
+    source = common.invoice_path(demo, "receipt-a")
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False
+    deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"])
+    assert not source.exists()
+    assert not invoice_traces()["upload name"].exists()
+    assert api(f"/api/invoices?project={demo}") == []
+    entry, = deletion_entries("invoice deleted")
+    assert entry["who"] == "staff"
+    assert entry["detail"]["item"] == "receipt-a.png"
+    before = entry["detail"]["before"]
+    assert before["file"] == "receipt-a.png"
+    assert "type_id" in before and "status" in before
+    assert before.get("review_status") is None
+
+
+def test_checked_invoice_with_draft_review_is_deleted_with_all_its_files(demo, api):
+    check()
+    review("draft", fields={"supplier": "Proveedor Ejemplo Dos SL"})
+    api(f"/api/result/receipt-a?project={demo}")  # the page renders the invoice pages
+    traces = invoice_traces()
+    assert all(traces[key].exists() for key in ("result", "marked", "work", "upload name"))
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False
+    deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"])
+    assert not any(path.exists() for path in traces.values())
+    assert not common.invoice_files(demo)
+    line, = [text for text in history_lines() if json.loads(text)["action"] == "invoice deleted"]
+    before = json.loads(line)["detail"]["before"]
+    assert (before["file"], before["type_id"], before["review_status"]) == ("receipt-a.png", "DOC", "draft")
+    assert before["status"]
+    for value in (SUPPLIER, "Proveedor Ejemplo Dos SL", TOTAL, "F-001", REFERENCE):
+        assert value not in line
+
+
+def test_invoice_with_confirmed_review_needs_the_checkbox(demo, api, workspace):
+    check()
+    review("confirmed")
+    review("confirmed", fields={"reference": "REF-8"})  # replaces a confirmation, so an archive exists
+    traces = invoice_traces()
+    assert traces["archive"].exists()
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is True
+    before = snapshot(workspace)
+    for confirmed in (False, "yes", 1):
+        with pytest.raises(common.WorkspaceError):
+            deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"], confirmed=confirmed)
+    assert snapshot(workspace) == before
+    assert not deletion_entries("invoice deleted")
+    deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"], confirmed=True)
+    assert not any(path.exists() for path in traces.values())
+    line, = [text for text in history_lines() if json.loads(text)["action"] == "invoice deleted"]
+    assert json.loads(line)["detail"]["before"]["review_status"] == "confirmed"
+    for value in (SUPPLIER, TOTAL, REFERENCE, "REF-8"):
+        assert value not in line
+
+
+def report_invoices(slug=SLUG):
+    book = load_workbook(common.ROOT / report.build(slug, who="staff"), read_only=True)
+    try:
+        return [row[0] for row in book["Invoices"].iter_rows(min_row=2, values_only=True)]
+    finally:
+        book.close()
+
+
+def test_deleted_invoice_leaves_list_report_and_export(demo, api):
+    upload("receipt-b.png", api)
+    for invoice_id in ("receipt-a", "receipt-b"):
+        check(invoice_id)
+        review("confirmed", invoice_id)
+    assert sorted(report_invoices()) == ["receipt-a", "receipt-b"]
+    remove("invoice", "receipt-a", confirmed=True)
+    assert [row["id"] for row in api(f"/api/invoices?project={demo}")] == ["receipt-b"]
+    assert report_invoices() == ["receipt-b"]
+    table = export.export_table(demo, export.default_layout(), {})
+    assert table["invoices"] == ["receipt-b"] and len(table["rows"]) == 1
+    with pytest.raises(common.WorkspaceError):
+        export.export_table(demo, export.default_layout(), {"invoices": ["receipt-a"]})
+    shown = api(f"/api/exports/rows?project={demo}&layout=expense-list")
+    assert (shown["invoice_count"], shown["row_count"]) == (1, 1)
+
+
+def test_reuploading_a_deleted_invoice_gets_the_same_id(demo, api):
+    check()
+    remove("invoice", "receipt-a")
+    assert upload("receipt-a.png", api) == "receipt-a"
+    row, = api(f"/api/invoices?project={demo}")
+    assert (row["id"], row["file"], row["has_result"]) == ("receipt-a", "receipt-a.png", False)
+    check()
+    assert results.detail_state(demo, "receipt-a")["result"]["status"]
+
+
+def test_stale_invoice_impact_is_refused(demo, workspace):
+    check()
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    review("draft", fields={"reference": "REF-8"})
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"], confirmed=True)
+    assert snapshot(workspace) == before
+    assert not deletion_entries("invoice deleted")
+
+
+# -- guidelines ------------------------------------------------------------------------
+
+def test_deleted_guideline_keeps_rules_that_cite_it(demo, api):
+    stored = api(f"/api/guidelines/upload?project={demo}",
+                 text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))["file"]
+    assert stored == "guia-ejemplo.txt"
+    rules_before = config_file("rules").read_bytes()
+    impact = deletion.impact(demo, "guideline", stored)
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False
+    assert any("Total present" in text for text in impact["kept"])
+    deletion.delete(demo, "guideline", stored, expected=impact["expected"])
+    assert not (base_dir() / "guidelines" / stored).exists()
+    assert stored not in api(f"/api/config?project={demo}")["guidelines"]
+    assert config_file("rules").read_bytes() == rules_before
+    entry, = deletion_entries("guideline deleted")
+    assert entry["detail"]["item"] == stored
+    assert entry["detail"]["before"] == {"file": stored}
+
+
+def test_guideline_cannot_be_deleted_while_rule_detection_runs(demo, api, workspace, monkeypatch):
+    api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
+    monkeypatch.setattr(detect_rules, "status", lambda slug: {"status": "running"})
+    impact = deletion.impact(demo, "guideline", "guia-ejemplo.txt")
+    assert impact["blocked"]
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "guideline", "guia-ejemplo.txt", expected=impact["expected"], confirmed=True)
+    assert snapshot(workspace) == before
+
+
+# -- rules ------------------------------------------------------------------------------
+
+PROPOSED_RULE = {"id": "P_NUM", "type_id": "DOC", "name": "Invoice number present", "check": "required",
+                 "field": "invoice_number", "severity": "error", "status": "proposed", "proposed_by": "assistant",
+                 "source": "guia-ejemplo.txt, page 3"}
+
+
+def inbox_rule_count(api, slug=SLUG):
+    project_row = next(p for p in api("/api/state")["projects"] if p["slug"] == slug)
+    listed = api(f"/api/proposals?project={slug}")["rules"]
+    assert project_row["rules_proposed"] == len(listed)
+    return len(listed)
+
+
+def test_deleting_a_proposed_rule_lowers_the_inbox_count(demo, api):
+    common.save_json(config_file("rules"), RULES + [PROPOSED_RULE])
+    assert inbox_rule_count(api) == 1
+    impact = deletion.impact(demo, "rule", "P_NUM")
+    assert impact["blocked"] == [] and impact["name"] == "Invoice number present"
+    deletion.delete(demo, "rule", "P_NUM", expected=impact["expected"])
+    assert inbox_rule_count(api) == 0
+    assert ids("rules") == [rule["id"] for rule in RULES]
+    entry, = deletion_entries("rule deleted")
+    assert entry["detail"] == entry["detail"] | {"item": "Invoice number present", "before": PROPOSED_RULE}
+
+
+@pytest.mark.parametrize("rule_id", ["R_STAMP", "R_OLD"])
+def test_confirmed_and_rejected_rules_are_deleted_with_their_full_before_state(demo, rule_id):
+    expected_before = item("rules", rule_id)
+    remove("rule", rule_id)
+    assert rule_id not in ids("rules")
+    entry, = deletion_entries("rule deleted")
+    assert entry["detail"]["item"] == expected_before["name"]
+    assert entry["detail"]["before"] == expected_before
+
+
+def test_deleting_a_rule_withdraws_its_pending_proposals(demo):
+    own, = proposals.propose(demo, [{"kind": "rule", "target": "R_STAMP", "changes": {"hint": "Lower corner."},
+                                     "reason": "Stamps were missed."}])
+    other, = proposals.propose(demo, [{"kind": "rule", "target": "R_TOT", "changes": {"hint": "Bottom line."},
+                                       "reason": "Totals were missed."}])
+    remove("rule", "R_STAMP")
+    stored = {p["id"]: p for p in common.load_json(proposals.path(demo))}
+    assert stored[own]["status"] == "withdrawn"
+    assert stored[other]["status"] == "pending"
+    assert [p["id"] for p in proposals.pending(demo)] == [other]
+
+
+def test_deleted_rule_leaves_saved_results_until_the_next_review_save(demo):
+    check(stamp="fail")
+    review("draft", rules={"R_STAMP": "passed"}, rule_reasons={"R_STAMP": "The stamp is on the back."})
+    result_file = common.result_path(demo, "receipt-a")
+    saved = result_file.read_bytes()
+    remove("rule", "R_STAMP")
+    assert result_file.read_bytes() == saved
+    updated = review("draft", fields={"reference": "REF-8"})
+    assert "R_STAMP" not in [finding["rule_id"] for finding in updated["rule_results"]]
+    stored = common.load_json(result_file)
+    assert "R_STAMP" not in [finding["rule_id"] for finding in stored["rule_results"]]
+    assert "R_STAMP" not in (stored["review"].get("rules") or {})
+    assert "R_STAMP" not in (stored["review"].get("rule_reasons") or {})
+
+
+def test_rule_edited_after_impact_is_not_deleted(demo, api, workspace):
+    impact = deletion.impact(demo, "rule", "R_STAMP")
+    rules = items("rules")
+    rules[1] = rules[1] | {"description": "The funder's stamp is on the first page."}
+    api(f"/api/config/rules?project={demo}", {"value": rules}, method="PUT")
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "rule", "R_STAMP", expected=impact["expected"], confirmed=True)
+    assert snapshot(workspace) == before
+    assert "R_STAMP" in ids("rules")
+
+
+# -- fields ----------------------------------------------------------------------------
+
+def test_field_checked_by_a_rule_is_blocked_and_offers_switching_off(demo, workspace):
+    common.save_json(config_file("rules"), RULES + [PROPOSED_RULE])
+    for field_id, rule_name in (("F_TOT", "Total present"), ("F_NUM", "Invoice number present")):
+        impact = deletion.impact(demo, "field", field_id)
+        assert impact["blocked"] and impact["offer_switch_off"] is True
+        assert any(rule_name in text for text in impact["blocked"])
+        before = snapshot(workspace)
+        with pytest.raises(common.WorkspaceError):
+            deletion.delete(demo, "field", field_id, expected=impact["expected"], confirmed=True)
+        assert snapshot(workspace) == before
+    assert not deletion_entries("field deleted")
+
+
+def test_field_only_checked_by_a_rejected_rule_is_not_blocked(demo):
+    rejected = {"id": "R_NOTE", "type_id": "DOC", "name": "Internal note present", "check": "required",
+                "field": "internal_note", "severity": "warning", "status": "rejected"}
+    common.save_json(config_file("rules"), RULES + [rejected])
+    assert deletion.impact(demo, "field", "F_NOTE")["blocked"] == []
+
+
+def test_field_with_saved_values_is_blocked(demo, workspace):
+    check()
+    impact = deletion.impact(demo, "field", "F_REF")  # read by the assistant
+    assert impact["blocked"] and impact["offer_switch_off"] is True
+    review("draft", fields={"internal_note": "Pagado en efectivo"})
+    impact = deletion.impact(demo, "field", "F_NOTE")  # only a review correction
+    assert impact["blocked"] and impact["offer_switch_off"] is True
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "field", "F_NOTE", expected=impact["expected"], confirmed=True)
+    assert snapshot(workspace) == before
+
+
+def test_unused_field_is_deleted_and_its_proposals_withdrawn(demo, api):
+    own, = proposals.propose(demo, [{"kind": "field", "target": "F_NOTE", "changes": {"hint": "Top right."},
+                                     "reason": "Notes were missed."}])
+    other, = proposals.propose(demo, [{"kind": "field", "target": "F_SUP", "changes": {"hint": "Letterhead."},
+                                       "reason": "Suppliers were missed."}])
+    expected_before = item("fields", "F_NOTE")
+    impact = deletion.impact(demo, "field", "F_NOTE")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False
+    deletion.delete(demo, "field", "F_NOTE", expected=impact["expected"])
+    assert "F_NOTE" not in ids("fields")
+    assert "internal_note" not in [f["name"] for f in project.show(demo)["fields_by_type"]["DOC"]]
+    stored = {p["id"]: p for p in common.load_json(proposals.path(demo))}
+    assert (stored[own]["status"], stored[other]["status"]) == ("withdrawn", "pending")
+    entry, = deletion_entries("field deleted")
+    assert entry["detail"]["item"] == "Internal note"
+    assert entry["detail"]["before"] == expected_before
+
+
+# -- invoice types ---------------------------------------------------------------------
+
+def test_invoice_type_used_by_a_result_is_blocked(demo, workspace):
+    check()
+    impact = deletion.impact(demo, "invoice_type", "DOC")
+    assert impact["blocked"] and impact["offer_switch_off"] is True
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "invoice_type", "DOC", expected=impact["expected"], confirmed=True)
+    assert snapshot(workspace) == before
+
+
+def test_invoice_type_without_dependents_is_deleted_without_checkbox(demo):
+    impact = deletion.impact(demo, "invoice_type", "VACIO")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False and impact["also_deleted"] == []
+    deletion.delete(demo, "invoice_type", "VACIO", expected=impact["expected"])
+    assert ids("invoice_types") == ["DOC", "OTRO"]
+    entry, = deletion_entries("invoice type deleted")
+    assert entry["detail"]["item"] == "Tipo sin uso"
+    assert entry["detail"]["before"] == INVOICE_TYPES[2]
+
+
+def test_invoice_type_is_deleted_with_its_fields_rules_and_tips(demo, workspace):
+    proposed = PROPOSED_RULE | {"id": "O_P1", "type_id": "OTRO", "field": "ticket_reference",
+                                "name": "Ticket reference present"}
+    common.save_json(config_file("rules"), RULES + [proposed])
+    impact = deletion.impact(demo, "invoice_type", "OTRO")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is True and impact["also_deleted"]
+    before = snapshot(workspace)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "invoice_type", "OTRO", expected=impact["expected"])
+    assert snapshot(workspace) == before
+    deletion.delete(demo, "invoice_type", "OTRO", expected=impact["expected"], confirmed=True)
+
+    assert ids("invoice_types") == ["DOC", "VACIO"]
+    assert ids("fields") == ["F_SUP", "F_NUM", "F_TOT", "F_CUR", "F_REF", "F_NOTE"]
+    assert ids("rules") == ["R_TOT", "R_STAMP", "R_OLD", "R_ALL"]  # rules for ALL types stay
+    assert ids("learnings") == ["L001"]
+    entry, = deletion_entries("invoice type deleted")
+    detail = entry["detail"]
+    assert detail["item"] == "Otro gasto" and detail["before"] == INVOICE_TYPES[1]
+    by_id = lambda rows: sorted(rows, key=lambda row: row["id"])  # noqa: E731
+    assert by_id(detail["also_deleted"]["fields"]) == by_id([f for f in FIELDS if f["type_id"] == "OTRO"])
+    assert by_id(detail["also_deleted"]["rules"]) == by_id([r for r in RULES if r["type_id"] == "OTRO"] + [proposed])
+    assert detail["also_deleted"]["learnings"] == [LEARNINGS[1]]
+    for action in ("field deleted", "rule deleted", "tip deleted"):
+        assert not deletion_entries(action)
+
+    setup = project.export_setup(demo)
+    assert setup["format"] == SETUP_FORMAT
+    text = json.dumps(setup, ensure_ascii=False)
+    for gone in ('"OTRO"', '"O_TOT"', '"O_REF"', '"O_R1"', '"O_R2"', '"O_P1"', '"L002"'):
+        assert gone not in text
+    copy = project.import_setup("Copia Ejemplo", json.loads(text))
+    copied = common.load_config(copy)
+    for key in ("invoice_types", "fields", "rules", "learnings"):
+        assert copied[key] == setup[key]
+
+
+# -- tips --------------------------------------------------------------------------------
+
+def test_tip_is_deleted_and_never_blocked(demo):
+    check()
+    review("confirmed")
+    impact = deletion.impact(demo, "tip", "L001")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is False
+    deletion.delete(demo, "tip", "L001", expected=impact["expected"])
+    assert ids("learnings") == ["L002"]
+    entry, = deletion_entries("tip deleted")
+    assert isinstance(entry["detail"]["item"], str) and entry["detail"]["item"]
+    assert entry["detail"]["before"] == LEARNINGS[0]
+
+
+# -- history -----------------------------------------------------------------------------
+
+def test_history_is_append_only_across_deletions(demo, api):
+    api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
+    check()
+    earlier = history_path().read_text(encoding="utf-8")
+    steps = [("tip", "L002", "tip deleted"), ("rule", "R_OLD", "rule deleted"),
+             ("field", "F_NOTE", "field deleted"), ("guideline", "guia-ejemplo.txt", "guideline deleted"),
+             ("invoice", "receipt-a", "invoice deleted"), ("invoice_type", "VACIO", "invoice type deleted")]
+    for kind, item_id, action in steps:
+        before = history_path().read_text(encoding="utf-8")
+        remove(kind, item_id, confirmed=True)
+        after = history_path().read_text(encoding="utf-8")
+        assert after.startswith(before)
+        added = after[len(before):].splitlines()
+        assert [json.loads(line)["action"] for line in added] == [action]
+    assert history_path().read_text(encoding="utf-8").startswith(earlier)
+
+
+# -- HTTP --------------------------------------------------------------------------------
+
+def test_page_asks_for_impact_then_deletes(demo, api):
+    impact = api(f"/api/delete/impact?project={demo}&kind=rule&id=R_STAMP")
+    assert IMPACT_KEYS <= set(impact)
+    assert impact == deletion.impact(demo, "rule", "R_STAMP")
+    api(f"/api/delete?project={demo}", {"kind": "rule", "id": "R_STAMP", "expected": impact["expected"],
+                                        "confirmed": False})
+    assert "R_STAMP" not in [rule["id"] for rule in api(f"/api/config?project={demo}")["rules"]]
+    assert deletion_entries("rule deleted")
+
+
+def test_page_deletes_a_confirmed_invoice_only_with_the_checkbox(demo, api):
+    check()
+    review("confirmed")
+    impact = api(f"/api/delete/impact?project={demo}&kind=invoice&id=receipt-a")
+    assert impact["needs_checkbox"] is True
+    body = {"kind": "invoice", "id": "receipt-a", "expected": impact["expected"], "confirmed": False}
+    api_error(lambda: api(f"/api/delete?project={demo}", body))
+    assert [row["id"] for row in api(f"/api/invoices?project={demo}")] == ["receipt-a"]
+    api(f"/api/delete?project={demo}", body | {"confirmed": True})
+    assert api(f"/api/invoices?project={demo}") == []
+
+
+def test_blocked_deletion_explains_itself_through_the_page(demo, api, workspace):
+    impact = api(f"/api/delete/impact?project={demo}&kind=field&id=F_TOT")
+    assert impact["blocked"] and impact["offer_switch_off"] is True
+    before = snapshot(workspace)
+    message = api_error(lambda: api(f"/api/delete?project={demo}", {
+        "kind": "field", "id": "F_TOT", "expected": impact["expected"], "confirmed": True}))
+    assert message
+    assert snapshot(workspace) == before
+
+
+def test_deletion_routes_need_a_project(demo, api, workspace):
+    before = snapshot(workspace)
+    api_error(lambda: api("/api/delete/impact?kind=rule&id=R_STAMP"))
+    api_error(lambda: api("/api/delete", {"kind": "rule", "id": "R_STAMP", "expected": None, "confirmed": True}))
+    assert snapshot(workspace) == before
+
+
+BAD_IDS = ["../x", "a/b.pdf", ".hidden", "unknown"]
+
+
+@pytest.mark.parametrize("kind", ["invoice", "guideline", "rule", "field", "invoice_type", "tip"])
+@pytest.mark.parametrize("bad_id", BAD_IDS)
+def test_page_refuses_bad_ids(demo, api, workspace, kind, bad_id):
+    base = base_dir()
+    # Files a careless path join could reach.
+    (base / "x").write_text("bait", encoding="utf-8")
+    (base / "x.png").write_bytes(b"bait")
+    (base / "guidelines" / "a").mkdir(parents=True, exist_ok=True)
+    (base / "guidelines" / "a" / "b.pdf").write_bytes(b"bait")
+    (base / "guidelines" / ".hidden").write_bytes(b"bait")
+    (base / "invoices" / "a").mkdir(exist_ok=True)
+    (base / "invoices" / "a" / "b.pdf").write_bytes(b"bait")
+    check()
+    before = snapshot(workspace)
+    lines = len(history_lines())
+    api_error(lambda: api(f"/api/delete/impact?project={demo}&kind={kind}&id={quote(bad_id, safe='')}"))
+    api_error(lambda: api(f"/api/delete?project={demo}", {"kind": kind, "id": bad_id, "expected": None,
+                                                          "confirmed": True}))
+    assert snapshot(workspace) == before
+    assert len(history_lines()) == lines
+
+
+def test_page_refuses_unknown_kind(demo, api, workspace):
+    before = snapshot(workspace)
+    api_error(lambda: api(f"/api/delete/impact?project={demo}&kind=project&id=demo"))
+    api_error(lambda: api(f"/api/delete?project={demo}", {"kind": "project", "id": "demo", "expected": None,
+                                                          "confirmed": True}))
+    assert snapshot(workspace) == before
+
+
+def test_invoice_of_another_project_cannot_be_deleted(demo, api, workspace):
+    other = project.create("Otro Ejemplo", None)
+    upload("receipt-z.png", api, slug=other)
+    before = snapshot(workspace)
+    api_error(lambda: api(f"/api/delete/impact?project={demo}&kind=invoice&id=receipt-z"))
+    api_error(lambda: api(f"/api/delete?project={demo}", {"kind": "invoice", "id": "receipt-z", "expected": None,
+                                                          "confirmed": True}))
+    assert snapshot(workspace) == before
+    assert common.invoice_path(other, "receipt-z").exists()
+
+
+# -- saving the whole setup list cannot delete -------------------------------------------
+
+@pytest.mark.parametrize("part", ["invoice_types", "fields", "rules", "learnings"])
+def test_setup_save_cannot_drop_an_item(demo, api, part):
+    file = config_file(part)
+    raw = file.read_bytes()
+    current = items(part)
+    api_error(lambda: api(f"/api/config/{part}?project={demo}", {"value": current[:-1]}, method="PUT"))
+    api_error(lambda: api(f"/api/config/{part}?project={demo}", {"value": current[1:], "expected": current},
+                          method="PUT"))
+    assert file.read_bytes() == raw
+    assert not any(entry["action"].endswith("deleted") for entry in map(json.loads, history_lines()))
+
+
+NEW_ITEMS = {
+    "invoice_types": {"id": "NUEVO", "name": "Tipo nuevo", "enabled": True},
+    "fields": {"id": "F_NEW", "type_id": "DOC", "name": "project_code", "label": "Project code", "kind": "text",
+               "required": False},
+    "rules": {"id": "R_NEW", "type_id": "DOC", "name": "Signed", "check": "visual", "severity": "warning",
+              "status": "confirmed", "enabled": True},
+    "learnings": {"id": "L003", "text": "The date is next to the logo.", "type_id": "DOC", "active": True},
+}
+
+
+@pytest.mark.parametrize("part", ["invoice_types", "fields", "rules", "learnings"])
+def test_setup_save_still_adds_and_edits(demo, api, part):
+    current = items(part)
+    edited = [current[0] | {"description": "Edited on the page."}] + current[1:]
+    api(f"/api/config/{part}?project={demo}", {"value": edited, "expected": current}, method="PUT")
+    assert items(part) == edited
+    added = edited + [NEW_ITEMS[part]]
+    api(f"/api/config/{part}?project={demo}", {"value": added}, method="PUT")
+    assert items(part) == added
+
+
+# -- switched-off fields ---------------------------------------------------------------
+
+def test_switched_off_field_is_not_asked_for(demo, api):
+    switch_field(api, "F_NOTE", False)
+    assert item("fields", "F_NOTE")["enabled"] is False
+    names = [field["name"] for field in project.show(demo)["fields_by_type"]["DOC"]]
+    assert "internal_note" not in names
+    assert {"supplier", "invoice_number", "total_amount", "currency", "reference"} <= set(names)
+    switch_field(api, "F_NOTE", True)
+    assert "internal_note" in [field["name"] for field in project.show(demo)["fields_by_type"]["DOC"]]
+
+
+def test_rules_on_a_switched_off_field_are_not_applied(demo, api):
+    check()
+    assert "R_TOT" in [finding["rule_id"] for finding in results.detail_state(demo, "receipt-a")["result"]["rule_results"]]
+    switch_field(api, "F_TOT", False)
+    recalculated = results.recalculate(demo, "receipt-a")
+    assert "R_TOT" not in [finding["rule_id"] for finding in recalculated["rule_results"]]
+    reviewed = review("draft", fields={"supplier": "Proveedor Ejemplo Dos SL"})
+    assert "R_TOT" not in [finding["rule_id"] for finding in reviewed["rule_results"]]
+    assert "R_STAMP" in [finding["rule_id"] for finding in reviewed["rule_results"]]
+
+
+def export_total(slug=SLUG):
+    table = export.export_table(slug, export.default_layout(), {})
+    column = table["headers"].index("Total in local currency")
+    row, = table["rows"]
+    return row[column]
+
+
+def test_export_leaves_a_switched_off_field_empty(demo, api):
+    check()
+    review("confirmed")
+    assert export_total() not in (None, "", 0)
+    switch_field(api, "F_TOT", False)
+    assert export_total() is None
+    switch_field(api, "F_TOT", True)
+    assert export_total() not in (None, "", 0)
+
+
+def test_switched_off_field_keeps_its_values_and_they_come_back(demo, api):
+    check()
+    review("draft", fields={"reference": "REF-8"})
+    switch_field(api, "F_REF", False)
+    saved = review("draft", fields={"supplier": "Proveedor Ejemplo Dos SL"})
+    assert saved["review"]["fields"]["supplier"] == "Proveedor Ejemplo Dos SL"
+    stored = common.load_json(common.result_path(demo, "receipt-a"))
+    assert stored["fields"]["reference"]["value"] == REFERENCE
+    assert stored["review"]["fields"]["reference"] == "REF-8"
+    review("confirmed", fields={"supplier": "Proveedor Ejemplo Dos SL"})  # the page sends every field it shows
+    switch_field(api, "F_REF", True)
+    shown = api(f"/api/result/receipt-a?project={demo}")["result"]
+    assert shown["fields"]["reference"]["value"] == REFERENCE
+    assert shown["review"]["fields"]["reference"] == "REF-8"
+    assert shown["review"]["fields"]["supplier"] == "Proveedor Ejemplo Dos SL"
+
+
+# -- backwards compatibility -----------------------------------------------------------
+
+def test_old_fields_without_enabled_key_load_unchanged_and_can_be_deleted(demo, api):
+    assert not any("enabled" in field for field in items("fields"))
+    raw = config_file("fields").read_bytes()
+    shown = project.show(demo)["fields_by_type"]["DOC"]
+    assert [f["name"] for f in shown][:6] == [f["name"] for f in FIELDS if f["type_id"] == "DOC"]
+    assert api(f"/api/config?project={demo}")["fields"] == FIELDS
+    assert config_file("fields").read_bytes() == raw
+    remove("field", "F_NOTE")
+    assert items("fields") == [f for f in FIELDS if f["id"] != "F_NOTE"]
+
+
+def test_old_setup_file_without_new_keys_imports_unchanged(workspace):
+    old_setup = {"format": SETUP_FORMAT, "exported_at": "2025-01-01T00:00:00+00:00",
+                 "project": {"name": "Antiguo", "funder": "", "period_start": "", "period_end": "", "currency": ""},
+                 "invoice_types": INVOICE_TYPES, "fields": FIELDS, "rules": RULES, "learnings": LEARNINGS}
+    slug = project.import_setup("Copia Antigua", json.loads(json.dumps(old_setup)))
+    config = common.load_config(slug)
+    for key in ("invoice_types", "fields", "rules", "learnings"):
+        assert config[key] == old_setup[key]
+    assert project.export_setup(slug)["format"] == SETUP_FORMAT
+    impact = deletion.impact(slug, "tip", "L001")
+    deletion.delete(slug, "tip", "L001", expected=impact["expected"])
+    assert ids("learnings", slug) == ["L002"]
+
+
+def test_old_project_without_proposals_file_supports_deletion(demo):
+    assert not proposals.path(demo).exists()
+    for kind, item_id in (("rule", "R_STAMP"), ("field", "F_NOTE"), ("invoice_type", "VACIO")):
+        remove(kind, item_id, confirmed=True)
+    assert "R_STAMP" not in ids("rules") and "F_NOTE" not in ids("fields") and "VACIO" not in ids("invoice_types")
+    assert proposals.pending(demo) == []
