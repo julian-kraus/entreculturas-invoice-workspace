@@ -436,7 +436,8 @@ class Handler(BaseHTTPRequestHandler):
                 config = load_config(slug)
                 if "inbox" in query:
                     config["pending_changes"] = pending_proposals(slug)
-            config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*") if p.is_file())
+            config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*")
+                                          if p.is_file() and not p.name.startswith("."))
             config["retired_ids"] = sorted(retired_ids(slug))
             config["export_keys"] = [{"key": key, "label": label} for key, label in EXPORT_KEYS.items()]
             config["standard_fields"] = STANDARD_FIELDS

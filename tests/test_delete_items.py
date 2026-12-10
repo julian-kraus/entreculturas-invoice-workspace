@@ -1081,3 +1081,17 @@ def test_a_field_cannot_be_deleted_if_a_switched_off_field_would_then_fill_the_t
     api(f"/api/config/fields?project={demo}", {"value": fields}, method="PUT")
     impact = deletion.impact(demo, "field", "F_GRAND")
     assert any("switched off" in text for text in impact["blocked"])
+
+
+def test_hidden_files_are_not_listed_as_guidelines(demo, api):
+    (base_dir() / "guidelines").mkdir(exist_ok=True)
+    (base_dir() / "guidelines" / ".DS_Store").write_bytes(b"system file")
+    assert ".DS_Store" not in api(f"/api/config?project={demo}")["guidelines"]
+
+
+def test_dialog_names_a_staff_draft_on_a_confirmed_invoice(demo):
+    check()
+    review("confirmed")
+    review("draft", fields={"reference": "REF-8"})
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    assert any("draft" in text for text in impact["also_deleted"])

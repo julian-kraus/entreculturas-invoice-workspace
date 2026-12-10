@@ -161,8 +161,11 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
     impact["also_deleted"].append("The invoice file.")
     if result_file.exists():
         impact["also_deleted"].append("Its check results and review." if review else "Its check results.")
-    if (stored or {}).get("pending_recheck"):
-        impact["also_deleted"].append("A newer check that was waiting to be compared.")
+    pending = (stored or {}).get("pending_recheck")
+    if pending:
+        impact["also_deleted"].append("Your review changes that are saved as a draft but not confirmed yet."
+                                      if pending.get("origin") == "staff_draft"
+                                      else "A newer check that was waiting to be compared.")
     if (result_file.parent / "archive" / item_id).exists():
         impact["also_deleted"].append("Earlier confirmed reviews kept for reference.")
     if (result_file.parent / "marked" / item_id).exists():
