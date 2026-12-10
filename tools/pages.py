@@ -3,6 +3,7 @@
 Usage:
   ./.tools/uv run tools/pages.py pending     # invoices without a result yet
   ./.tools/uv run tools/pages.py render <invoice>
+  ./.tools/uv run tools/pages.py scratch <invoice>  # create a private attempt directory
 """
 
 from __future__ import annotations
@@ -12,6 +13,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import subprocess
 import shutil
 import tempfile
 import sys
@@ -21,10 +24,44 @@ import pypdfium2
 from PIL import Image
 
 from common import (
-    PDFIUM_LOCK, WorkspaceError, ambiguous_invoice_ids, current_project, invoice_files, invoice_path, print_json, rel, result_path, work_dir,
+    PDFIUM_LOCK, ROOT, WorkspaceError, ambiguous_invoice_ids, current_project, invoice_files, invoice_path, print_json, rel, result_path, work_dir,
 )
 
 DPI = 200
+# OSD is an optional local tool. Never rotate stored page pixels: every saved
+# evidence box and marked PDF is relative to these original rendered pixels.
+ORIENTATION_CONFIDENCE = 12.0
+
+
+def detect_orientation(image: Image.Image) -> dict:
+    """Report a reliable sideways/upside-down text orientation when OSD is available."""
+    executable = shutil.which("tesseract")
+    if not executable:
+        return {"status": "not_assessed", "reason": "Orientation detection is not installed."}
+    sample = image.copy()
+    sample.thumbnail((1800, 1800))
+    buffer = io.BytesIO()
+    sample.save(buffer, format="PNG")
+    try:
+        completed = subprocess.run(
+            [executable, "stdin", "stdout", "-l", "osd", "--psm", "0"],
+            input=buffer.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=8, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {"status": "not_assessed", "reason": "Orientation detection could not complete."}
+    output = completed.stdout.decode("utf-8", errors="replace")
+    angle = re.search(r"^Rotate:\s*(0|90|180|270)\s*$", output, re.MULTILINE)
+    confidence = re.search(r"^Orientation confidence:\s*(\d+(?:\.\d+)?)\s*$", output, re.MULTILINE)
+    if completed.returncode != 0 or not angle or not confidence:
+        return {"status": "not_assessed", "reason": "There was not enough readable text to assess orientation."}
+    if float(confidence.group(1)) < ORIENTATION_CONFIDENCE:
+        return {"status": "uncertain", "reason": "Text orientation could not be determined confidently."}
+    rotation = int(angle.group(1))
+    if rotation:
+        return {"status": "possibly_rotated", "suggested_clockwise_degrees": rotation}
+    return {"status": "upright"}
+
 
 
 def render(slug: str, invoice_id: str, expected_digest: str | None = None) -> list[dict]:
@@ -99,7 +136,7 @@ def page_metadata(folder: Path) -> list[dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["pending", "render"])
+    parser.add_argument("command", choices=["pending", "render", "scratch"])
     parser.add_argument("invoice", nargs="?")
     args = parser.parse_args()
     try:
@@ -112,7 +149,18 @@ def main() -> int:
         else:
             if not args.invoice:
                 raise WorkspaceError("Say which invoice to render.")
-            print_json({"invoice": args.invoice, "pages": render(slug, args.invoice)})
+            if args.command == "scratch":
+                invoice_path(slug, args.invoice)
+                parent = work_dir(slug, args.invoice)
+                parent.mkdir(parents=True, exist_ok=True)
+                scratch = Path(tempfile.mkdtemp(prefix="attempt-", dir=parent))
+                print_json({"invoice": args.invoice, "scratch": rel(scratch)})
+                return 0
+            pages = render(slug, args.invoice)
+            for page in pages:
+                with Image.open(ROOT / page["path"]) as image:
+                    page["orientation"] = detect_orientation(image.convert("RGB"))
+            print_json({"invoice": args.invoice, "pages": pages})
     except WorkspaceError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1

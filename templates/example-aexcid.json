@@ -91,7 +91,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": false,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "VIA_003",
@@ -100,16 +100,16 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "VIA_004",
       "type_id": "VIAJES",
-      "name": "beneficiary",
-      "label": "Beneficiario / Viajero",
+      "name": "traveller_name",
+      "label": "Traveller",
       "kind": "text",
       "required": true,
-      "hint": "Nombre de la persona que realizó el viaje o incurrió en el gasto. Puede estar en el billete como pasajero o en la factura como cliente."
+      "hint": "Name of the person who travelled, as shown on the passenger ticket or travel document. Do not use the organisation billed as the traveller."
     },
     {
       "id": "VIA_005",
@@ -371,7 +371,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": true,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "EQ_004",
@@ -380,7 +380,7 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "EQ_005",
@@ -471,7 +471,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": false,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "CO_003",
@@ -480,7 +480,7 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "CO_004",
@@ -543,7 +543,7 @@
       "label": "Categoría del Gasto",
       "kind": "text",
       "required": false,
-      "hint": "Classify this travel expense. Select the best match from the allowed values."
+      "hint": "Classify this travel expense. Describe the value shown on the document in plain text."
     },
     {
       "id": "VIA_014",
@@ -552,7 +552,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How was this expense paid? Select the best match from the allowed values."
+      "hint": "How was this expense paid? Describe the value shown on the document in plain text."
     },
     {
       "id": "VIA_015",
@@ -579,7 +579,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How payment was made. Select the best match from the allowed values. Never return a date, date-like token, or invoice fractions."
+      "hint": "How payment was made. Describe the value shown on the document in plain text. Never return a date, date-like token, or invoice fractions."
     },
     {
       "id": "PS_010",
@@ -597,7 +597,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How is the salary paid? Select the best match from the allowed values."
+      "hint": "How is the salary paid? Describe the value shown on the document in plain text."
     },
     {
       "id": "EQ_013",
@@ -606,7 +606,7 @@
       "label": "Categoría del Gasto",
       "kind": "text",
       "required": false,
-      "hint": "Classify this capital-asset expense. Select the best match from the allowed values. Use works only for construction or renovation works, never for repairs or maintenance."
+      "hint": "Classify this capital-asset expense. Describe the value shown on the document in plain text. Use works only for construction or renovation works, never for repairs or maintenance."
     },
     {
       "id": "EQ_014",
@@ -615,7 +615,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How was this purchase paid? Select the best match from the allowed values."
+      "hint": "How was this purchase paid? Describe the value shown on the document in plain text."
     },
     {
       "id": "CO_010",
@@ -624,7 +624,7 @@
       "label": "Categoría del Gasto",
       "kind": "text",
       "required": false,
-      "hint": "Classify this consumables expense. Select the best match from the allowed values."
+      "hint": "Classify this consumables expense. Describe the value shown on the document in plain text."
     },
     {
       "id": "CO_011",
@@ -633,7 +633,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How was this purchase paid? Select the best match from the allowed values."
+      "hint": "How was this purchase paid? Describe the value shown on the document in plain text."
     },
     {
       "id": "VIA_016",
@@ -648,10 +648,10 @@
       "id": "EQ_015",
       "type_id": "EQUIPOS",
       "name": "beneficiary",
-      "label": "Cliente / Destinatario",
+      "label": "Beneficiary organisation",
       "kind": "text",
       "required": false,
-      "hint": "Cliente al que se emite la factura (la organización beneficiaria o su socio local, p. ej. JRS-TCHAD, JRS Bureau Baga-Sola). Buscar Client, Doit, Facturé à, Bill to."
+      "hint": "Name of the organisation receiving the grant or expense benefit when explicitly identified. Do not substitute the supplier, traveller, or invoice client solely because they appear on the document."
     },
     {
       "id": "CO_012",
@@ -666,10 +666,10 @@
       "id": "CO_013",
       "type_id": "CONSUMIBLES",
       "name": "beneficiary",
-      "label": "Cliente / Destinatario",
+      "label": "Beneficiary organisation",
       "kind": "text",
       "required": false,
-      "hint": "Cliente al que se emite la factura (la organización beneficiaria o su socio local, p. ej. JRS-TCHAD, JRS Bureau Baga-Sola). Buscar Client, Doit, Facturé à, Bill to."
+      "hint": "Name of the organisation receiving the grant or expense benefit when explicitly identified. Do not substitute the supplier, traveller, or invoice client solely because they appear on the document."
     },
     {
       "id": "VOL_001",
@@ -714,7 +714,7 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "VOL_006",
@@ -723,7 +723,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": false,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "VOL_007",
@@ -768,7 +768,7 @@
       "label": "Categoría del Gasto",
       "kind": "text",
       "required": false,
-      "hint": "This is a volunteer payment. Select the best match from the allowed values."
+      "hint": "This is a volunteer payment. Describe the value shown on the document in plain text."
     },
     {
       "id": "SRV_001",
@@ -796,7 +796,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": true,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "SRV_004",
@@ -805,7 +805,7 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "SRV_005",
@@ -886,7 +886,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How was this paid? Select the best match from the allowed values (espèces/cash, chèque, virement/bank transfer, carte). Never return a date."
+      "hint": "How was this paid? Record the payment method shown, such as cash, cheque, bank transfer or card. Never return a date."
     },
     {
       "id": "SRV_014",
@@ -901,10 +901,10 @@
       "id": "SRV_015",
       "type_id": "SERV_TECNICOS",
       "name": "beneficiary",
-      "label": "Cliente / Destinatario",
+      "label": "Beneficiary organisation",
       "kind": "text",
       "required": false,
-      "hint": "Cliente al que se emite la factura (la organización beneficiaria o su socio local, p. ej. JRS-TCHAD, JRS Bureau Baga-Sola). Buscar Client, Doit, Facturé à, Bill to."
+      "hint": "Name of the organisation receiving the grant or expense benefit when explicitly identified. Do not substitute the supplier, traveller, or invoice client solely because they appear on the document."
     },
     {
       "id": "FUN_001",
@@ -932,7 +932,7 @@
       "label": "Funds request number",
       "kind": "text",
       "required": true,
-      "hint": "Number of the JRS funds request ('Demande de fonds'), usually printed in red next to 'N°' on the first page, e.g. 0011878 (write it without leading zeros: 11878). Only if the bundle has no funds request, use the number of the supplier's invoice."
+      "hint": "Number printed next to N° on the partner's funds request (Demande de fonds). Keep it exactly as written, including leading zeros. Do not use a handwritten order code or a supplier invoice number. If there is no funds request or the number is unreadable, mark it not found or uncertain."
     },
     {
       "id": "FUN_004",
@@ -941,7 +941,7 @@
       "label": "Funds request date",
       "kind": "date",
       "required": true,
-      "hint": "Date of the JRS funds request ('Demande de fonds'), written next to 'Date :' on that page. Only if the bundle has no funds request, use the date of the supplier's invoice."
+      "hint": "Date on the partner's funds request (Demande de fonds). Do not use the supplier invoice date. If the bundle has no funds request, mark this field not found."
     },
     {
       "id": "FUN_005",
@@ -1004,7 +1004,7 @@
       "label": "Método de Pago",
       "kind": "text",
       "required": false,
-      "hint": "How was this paid? Select the best match from the allowed values (espèces/cash, chèque, virement/bank transfer, carte). Never return a date."
+      "hint": "How was this paid? Record the payment method shown, such as cash, cheque, bank transfer or card. Never return a date."
     },
     {
       "id": "FUN_012",
@@ -1019,10 +1019,10 @@
       "id": "FUN_013",
       "type_id": "FUNCIONAMIENTO",
       "name": "beneficiary",
-      "label": "Cliente / Destinatario",
+      "label": "Beneficiary organisation",
       "kind": "text",
       "required": false,
-      "hint": "Cliente al que se emite la factura (la organización beneficiaria o su socio local, p. ej. JRS-TCHAD, JRS Bureau Baga-Sola). Buscar Client, Doit, Facturé à, Bill to."
+      "hint": "Name of the organisation receiving the grant or expense benefit when explicitly identified. Do not substitute the supplier, traveller, or invoice client solely because they appear on the document."
     },
     {
       "id": "CON_SUPPLIER_INVOICE_NUMBER",
@@ -1031,7 +1031,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "CON_SUPPLIER_INVOICE_DATE",
@@ -1040,7 +1040,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "EQU_SUPPLIER_INVOICE_NUMBER",
@@ -1049,7 +1049,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "EQU_SUPPLIER_INVOICE_DATE",
@@ -1058,7 +1058,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "FUN_SUPPLIER_INVOICE_NUMBER",
@@ -1067,7 +1067,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "FUN_SUPPLIER_INVOICE_DATE",
@@ -1076,7 +1076,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "SER_SUPPLIER_INVOICE_NUMBER",
@@ -1085,7 +1085,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "SER_SUPPLIER_INVOICE_DATE",
@@ -1094,7 +1094,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "VIA_SUPPLIER_INVOICE_NUMBER",
@@ -1103,7 +1103,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "VIA_SUPPLIER_INVOICE_DATE",
@@ -1112,7 +1112,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "VOL_SUPPLIER_INVOICE_NUMBER",
@@ -1121,7 +1121,7 @@
       "label": "Supplier invoice number",
       "kind": "text",
       "required": false,
-      "hint": "Number on the supplier's own invoice (e.g. 'Facture définitive N° 00820/2025'), exactly as written."
+      "hint": "Number on the supplier's own final invoice, exactly as written. Do not use the red funds-request number, a proforma number, or a handwritten order code. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "VOL_SUPPLIER_INVOICE_DATE",
@@ -1130,7 +1130,7 @@
       "label": "Supplier invoice date",
       "kind": "date",
       "required": false,
-      "hint": "Date on the supplier's own invoice."
+      "hint": "Date on the supplier's own final invoice, not the date of the funds request or proforma. Record each supplier invoice separately when the bundle has several."
     },
     {
       "id": "VIAJES_vendor_address",
@@ -1419,6 +1419,24 @@
       "kind": "text",
       "hint": "Language used in the source document.",
       "required": false
+    },
+    {
+      "id": "VIAJES_DOCUMENT_DATE",
+      "type_id": "VIAJES",
+      "name": "document_date",
+      "label": "Travel document date",
+      "kind": "date",
+      "required": false,
+      "hint": "Date shown on the travel ticket, hotel invoice, or other document for the claimed expense. This is separate from the funds request date."
+    },
+    {
+      "id": "VOLUNTARIOS_DOCUMENT_DATE",
+      "type_id": "VOLUNTARIOS",
+      "name": "document_date",
+      "label": "Volunteer receipt date",
+      "kind": "date",
+      "required": false,
+      "hint": "Date on the volunteer payment receipt or supporting document. This is separate from the funds request date."
     }
   ],
   "rules": [
@@ -1455,7 +1473,7 @@
       "type_id": "VOLUNTARIOS",
       "name": "date inside project period",
       "check": "date_in_period",
-      "field": "invoice_date",
+      "field": "document_date",
       "value": "",
       "severity": "error",
       "description": "The document date falls inside the project period.",
@@ -1469,7 +1487,7 @@
       "type_id": "VIAJES",
       "name": "fecha requerida",
       "check": "required",
-      "field": "invoice_date",
+      "field": "document_date",
       "value": "",
       "severity": "error",
       "description": "La fecha del documento es obligatoria para justificar el gasto. Buscar en cabecera, en el billete o en el membrete del hotel.",
@@ -1497,7 +1515,7 @@
       "type_id": "VIAJES",
       "name": "beneficiario requerido",
       "check": "required",
-      "field": "beneficiary",
+      "field": "traveller_name",
       "value": "",
       "severity": "error",
       "description": "El nombre del viajero/beneficiario es obligatorio para justificar a quién corresponde el gasto.",
@@ -1700,35 +1718,38 @@
       "hint": "",
       "source": "Imported from the prototype configuration (general)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_EQ_002",
       "type_id": "EQUIPOS",
       "name": "numero factura requerido",
       "check": "required",
-      "field": "invoice_number",
+      "field": "supplier_invoice_number",
       "value": "",
       "severity": "error",
       "description": "El número de factura es obligatorio para equipos y materiales. Sin él no se puede justificar el gasto.",
       "hint": "",
       "source": "Imported from the prototype configuration (general)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_EQ_003",
       "type_id": "EQUIPOS",
       "name": "fecha requerida",
       "check": "required",
-      "field": "invoice_date",
+      "field": "supplier_invoice_date",
       "value": "",
       "severity": "error",
       "description": "La fecha de factura es obligatoria.",
       "hint": "",
       "source": "Imported from the prototype configuration (general)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_EQ_004",
@@ -1763,14 +1784,15 @@
       "type_id": "CONSUMIBLES",
       "name": "fecha requerida",
       "check": "required",
-      "field": "invoice_date",
+      "field": "supplier_invoice_date",
       "value": "",
       "severity": "error",
       "description": "La fecha es obligatoria incluso en tickets simplificados.",
       "hint": "",
       "source": "Imported from the prototype configuration (general)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_CO_002",
@@ -1910,7 +1932,8 @@
       "hint": "Look in the letterhead, header and footer for NIF, RCCM, N° contribuable or registre du commerce.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_VIA_104",
@@ -1938,7 +1961,8 @@
       "hint": "Look at the totals block and the footer. 'HT' alone, without a tax line, 'TTC' or an exemption, is a failure.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_VIA_106",
@@ -2330,7 +2354,8 @@
       "hint": "Look in the letterhead, header and footer for NIF, RCCM, N° contribuable or registre du commerce.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_EQ_104",
@@ -2358,7 +2383,8 @@
       "hint": "Look at the totals block and the footer. 'HT' alone, without a tax line, 'TTC' or an exemption, is a failure.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_EQ_106",
@@ -2512,7 +2538,8 @@
       "hint": "Look in the letterhead, header and footer for NIF, RCCM, N° contribuable or registre du commerce.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_CO_104",
@@ -2540,7 +2567,8 @@
       "hint": "Look at the totals block and the footer. 'HT' alone, without a tax line, 'TTC' or an exemption, is a failure.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_CO_106",
@@ -2736,7 +2764,8 @@
       "hint": "Look in the letterhead, header and footer for NIF, RCCM, N° contribuable or registre du commerce.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_SRV_105",
@@ -2764,7 +2793,8 @@
       "hint": "Look at the totals block and the footer. 'HT' alone, without a tax line, 'TTC' or an exemption, is a failure.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_SRV_107",
@@ -2932,7 +2962,8 @@
       "hint": "Look in the letterhead, header and footer for NIF, RCCM, N° contribuable or registre du commerce.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_FUN_105",
@@ -2960,7 +2991,8 @@
       "hint": "Look at the totals block and the footer. 'HT' alone, without a tax line, 'TTC' or an exemption, is a failure.",
       "source": "Imported from the prototype configuration (aexcid)",
       "status": "proposed",
-      "enabled": true
+      "enabled": true,
+      "document_scope": "supplier_invoice"
     },
     {
       "id": "R_FUN_107",

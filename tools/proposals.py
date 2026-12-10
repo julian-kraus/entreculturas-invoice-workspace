@@ -107,6 +107,35 @@ def _propose_project(slug: str, draft: dict, taken: set) -> tuple[str | None, di
     return problem, {"target_name": "Project details", "before": before, "after": changes}
 
 
+def _correction_snapshot(invoice_id: str, result: dict, kind: str, target: str, item: dict) -> dict:
+    """Record which confirmed corrections were cited, without storing their values."""
+    review = result.get("review") or {}
+    fields = review.get("fields") or {}
+    decisions = review.get("rules") or {}
+    reasons = review.get("rule_reasons") or {}
+    if kind == "field":
+        names = [item.get("name")] if result.get("type_id") == item.get("type_id") else []
+        field_ids = [target for name in names if name in fields]
+        rule_ids = []
+    elif kind == "rule":
+        field_ids = []
+        rule_ids = [target] if target in decisions or target in reasons else []
+    else:
+        field_ids = sorted(fields)
+        rule_ids = sorted(decisions.keys() | reasons.keys())
+    original = {entry.get("rule_id"): entry.get("outcome") for entry in
+                (result.get("ai_original") or {}).get("rule_results", []) if isinstance(entry, dict)}
+    outcomes = {"passed", "failed", "unclear", "not_applicable"}
+    rule_corrections = []
+    for rule_id in rule_ids:
+        before, after = original.get(rule_id), decisions.get(rule_id)
+        rule_corrections.append({"rule_id": rule_id,
+                                 "assistant_outcome": before if before in outcomes else None,
+                                 "reviewer_outcome": after if after in outcomes else None,
+                                 "reason_provided": bool(reasons.get(rule_id))})
+    return {"invoice": invoice_id, "field_corrections": field_ids, "rule_corrections": rule_corrections}
+
+
 def propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]:
     with review_lock(slug):
         return _propose(slug, drafts, who)
@@ -148,6 +177,7 @@ def _propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]
         if not isinstance(evidence, list) or any(not isinstance(item, str) for item in evidence):
             problems.append(f"{label}: evidence must be a list of reviewed invoice IDs.")
             continue
+        snapshots = []
         for invoice_id in evidence:
             try:
                 result = load_json(result_path(slug, invoice_id), {}) or {}
@@ -155,13 +185,15 @@ def _propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]
                 result = {}
             if (result.get("review") or {}).get("status") != "confirmed":
                 problems.append(f"{label}: confirm the review of '{invoice_id}' before using it as evidence.")
+            elif len(snapshots) < 10:
+                snapshots.append(_correction_snapshot(invoice_id, result, kind, target, items[target]))
         before = {k: items[target].get(k) for k in changes}
         if before == changes:
             problems.append(f"{label}: this is already the current value.")
             continue
         added.append(_proposal(proposals, added, draft, who, kind=kind, target=target,
                                target_name=items[target].get("label") or items[target].get("name") or target,
-                               before=before, after=changes))
+                               before=before, after=changes, correction_snapshot=snapshots))
     if problems:
         raise WorkspaceError("Fix these before proposing:\n- " + "\n- ".join(problems))
     save_json(path(slug), proposals + added)
@@ -253,6 +285,43 @@ def corrections(slug: str) -> dict:
                           "reviewer_outcome": decisions.get(rule_id), "reviewer_reason": reasons.get(rule_id)})
     return {"corrections": items, "learnings": config["learnings"],
             "pending_proposals": pending(slug)}
+
+
+def feedback_summary(slug: str) -> dict:
+    """Return aggregate counts only; project data and unstructured text are excluded."""
+    with review_lock(slug):
+        results = project_dir(slug) / "results"
+        review_count = field_count = rule_count = 0
+        for file in sorted(results.glob("*.json")):
+            result = load_json(file, {}) or {}
+            review = result.get("review") or {}
+            if review.get("status") != "confirmed":
+                continue
+            review_count += 1
+            field_count += len(review.get("fields") or {})
+            rule_count += len((review.get("rules") or {}).keys() | (review.get("rule_reasons") or {}).keys())
+        changes = load_json(path(slug), []) or []
+        statuses = {status: sum(1 for item in changes if item.get("status") == status)
+                    for status in ("pending", "approved", "rejected")}
+        history_file = project_dir(slug) / "history.jsonl"
+        history_count = 0
+        if history_file.exists():
+            with history_file.open(encoding="utf-8") as source:
+                for line in source:
+                    try:
+                        if isinstance(json.loads(line), dict):
+                            history_count += 1
+                    except json.JSONDecodeError:
+                        continue
+        return {
+            "format": "invoice-workspace-feedback-counts/1",
+            "confirmed_reviews": review_count,
+            "corrected_fields": field_count,
+            "corrected_or_explained_rules": rule_count,
+            "saved_tips": len(load_json(project_dir(slug) / "learnings.json", []) or []),
+            "proposals": statuses,
+            "recorded_history_entries": history_count,
+        }
 
 
 def main() -> int:

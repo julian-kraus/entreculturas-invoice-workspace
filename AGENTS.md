@@ -16,7 +16,8 @@ This folder helps a non-technical team check invoices for grant justification. P
 ## What you may change
 
 - **Yes, through the tools:** results (`tools/results.py`), proposed rules (`tools/rules.py`), proposed changes to descriptions (`tools/proposals.py`) and the selected project (`tools/project.py`).
-- **Only when the person asks for it explicitly:** invoice types, fields, rules, learnings and project details. Prefer pointing them to the page, where changes are logged with before and after. If you edit these files directly, describe the change and log it with `common.log` in the same way.
+- **Only when the person asks for it explicitly:** invoice types, fields, rules, learnings and project details. Prefer the page. For project details or a proposed-rule decision, use `project.py details` or `project.py show --include-all-rules` to obtain the exact reviewed snapshot, then `project.py edit-details <draft.json>` or `project.py decide-rule <confirmed|rejected> <rule.json>`. The commands reject stale snapshots and log the change. Never confirm or reject a rule without the person's explicit instruction.
+- If directly editing a configuration file at the person's explicit request, describe the change and log it with `common.log(slug, who, action, detail)`. Use `project edited` for project details and `rules edited` for rules. The detail is `common.describe_changes(before, after)`, whose `changed` list records each item's before and after values.
 - **Not without a clear request and a confirmation:** anything in `tools/`, `app/`, `skills/` or this file. If the person asks for such a change, explain what you would change and why, make the change and run `./.tools/uv run pytest tests` and `./.tools/uv run tools/sync_skills.py`.
 - **Never:** delete invoices, results or history; send data to an unrelated destination; push to a remote repository without a clear request. Project files are stored locally. When guideline detection runs, it sends readable guideline text, invoice type and field definitions, and existing rules to Codex using the signed-in account. Invoice checking processes invoice pages through the assistant the person uses for the task.
 
@@ -30,7 +31,7 @@ This folder helps a non-technical team check invoices for grant justification. P
 
 ## Setup
 
-Everything the workspace needs is installed inside this folder (`.tools/` and `.venv/`), so deleting the folder removes it completely. Nothing is installed system-wide and nothing needs administrator rights.
+The workspace runtime is installed inside this folder (`.tools/` and `.venv/`). The assistant must already be installed and signed in. Network access and permission to run local programs are needed; organization policies may require IT assistance. Preserve project data before removing the folder.
 
 When someone asks to set things up, opens this folder for the first time, or a tool fails because `.tools/uv` or a module is missing, do these steps from the repository root. Explain in one sentence that you are installing the tools into this folder, then:
 
@@ -43,6 +44,8 @@ When someone asks to set things up, opens this folder for the first time, or a t
    - Windows (PowerShell): `$env:UV_PYTHON_INSTALL_DIR=".tools\python"; ./.tools/uv sync --locked --python 3.12 --python-preference only-managed`
 3. **Check:** `./.tools/uv run --locked pytest -q tests`, `./.tools/uv run --locked tools/sync_skills.py --check` and `./.tools/uv run --locked tools/project.py list`.
 4. If no project is selected, help them choose or create one (switch-project skill), then offer to open the workspace page.
+
+When setup succeeds, briefly introduce the two places they will use. They add guidelines and review proposed rules on the workspace page, then ask in this chat to check invoices and review the findings on the page. Explain that standard setup starts with a general invoice type and fields but no rules. The bundled AEXCID template has proposed funder-specific rules and project defaults which need review. Ask them to start a new chat in this folder so the skills load, then help them create their first project and add readable guidelines. The automatic guideline check uses a signed-in Codex command-line installation; if it is unavailable, explain how to ask for rule proposals in chat.
 
 If the person started from the repository link in an empty folder, first get the files: `git clone <link> .` if git is available, otherwise download `<link>/archive/refs/heads/main.zip` and unpack its contents into this folder. Then do the steps above, and tell them to start a new chat in this folder so the skills load.
 

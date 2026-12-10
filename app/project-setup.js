@@ -339,29 +339,61 @@ function ruleInputs(rule, onChange, inbox = false) {
       rule.severity = value;
       onChange?.();
     });
-    const type = input("type_id", el("select", {}, el("option", { value: "ALL", text: "Every invoice type" }), typeOptions(false)));
-    type.value = rule.type_id;
+    const types = el("fieldset", { class: "rule-type-scope" }, el("legend", { text: "Invoice types" }));
+    const currentTypes = () => rule.type_ids?.length ? rule.type_ids : [rule.type_id];
+    const all = el("input", { type: "checkbox", checked: currentTypes().includes("ALL") });
+    const selections = state.draft.invoice_types.map(item => {
+      const checkbox = el("input", { type: "checkbox", value: item.id, checked: currentTypes().includes(item.id) });
+      return { item, checkbox };
+    });
+    function updateScope() {
+      const selected = selections.filter(row => row.checkbox.checked).map(row => row.item.id);
+      rule.type_ids = all.checked ? ["ALL"] : selected;
+      rule.type_id = rule.type_ids[0] || "";
+      selections.forEach(row => { row.checkbox.disabled = all.checked; });
+      rule.field = "";
+      showCheckFields();
+      onChange?.();
+    }
+    all.addEventListener("change", updateScope);
+    for (const row of selections) row.checkbox.addEventListener("change", updateScope);
+    selections.forEach(row => { row.checkbox.disabled = all.checked; });
+    types.append(el("label", { class: "inline-control" }, all, "Every invoice type"),
+      ...selections.map(row => el("label", { class: "inline-control" }, row.checkbox, row.item.name)));
     const fields = el("div", { class: "grid2" });
     function showCheckFields() {
       fields.replaceChildren();
       fields.hidden = rule.check === "visual";
       if (fields.hidden) return;
-      const options = state.draft.fields.filter(f => rule.type_id === "ALL" || f.type_id === rule.type_id);
+      const targets = currentTypes().includes("ALL") ? state.draft.invoice_types.map(t => t.id) : currentTypes();
+      const fieldsFor = typeId => {
+        const own = state.draft.fields.filter(field => field.type_id === typeId);
+        return [...own, ...(state.config.standard_fields || []).filter(field => !own.some(item => item.name === field.name))];
+      };
+      const candidates = targets.length ? fieldsFor(targets[0]) : [];
+      const options = candidates.filter(field => targets.every(typeId =>
+        fieldsFor(typeId).some(other => other.name === field.name)));
       const field = input("field", el("select", { required: true }, el("option", { value: "", "data-placeholder": true, text: "Choose a field" }),
         options.map(f => el("option", { value: f.name, text: `${f.label} (${f.name})` }))));
       field.value = rule.field || "";
       fields.append(el("label", {}, "Field", field));
       const label = { range: "Range (min,max)", enum: "Allowed values (comma separated)", regex: "Pattern" }[rule.check];
       if (label) fields.append(el("label", {}, label, input("value", el("input", { value: rule.value || "" }))));
+      if (rule.check === "range") fields.append(el("label", {}, "Limit currency (optional)", input("currency",
+        el("input", { value: rule.currency || "", maxlength: 3, placeholder: "EUR" }))));
     }
     check.addEventListener("change", () => {
       showCheckFields();
       if (inbox) settings.querySelector("summary").textContent = `Check settings · ${CHECK_LABEL[rule.check]}`;
     });
-    type.addEventListener("change", () => { rule.field = ""; showCheckFields(); onChange?.(); });
     showCheckFields();
+    const documentScope = input("document_scope", el("select", {},
+      el("option", { value: "bundle", text: "Whole document bundle" }),
+      el("option", { value: "supplier_invoice", text: "Each supplier invoice" })));
+    documentScope.value = rule.document_scope || "bundle";
     return el("div", { class: "rule-check-settings" },
-      el("div", { class: "grid2" }, el("label", {}, "Invoice type", type), el("label", {}, "How it is checked", check), severity),
+      types, el("div", { class: "grid2" }, el("label", {}, "How it is checked", check), severity,
+        el("label", {}, "Apply to", documentScope)),
       fields, el("label", { class: "inline-control" }, input("enabled", el("input", { type: "checkbox", checked: rule.enabled !== false })), "In use"));
   }
   const settings = inbox ? el("details", { class: "rule-check-disclosure" }, el("summary", {
@@ -379,7 +411,7 @@ function ruleInputs(rule, onChange, inbox = false) {
 function ruleEditor(rule) {
   const bar = saveBar("rules", rule);
   const original = state.config.rules.find(saved => saved.id === rule.id);
-  const inputs = ["name", "description", "hint", "type_id", "check", "severity", "field", "value", "source", "enabled"];
+  const inputs = ["name", "description", "hint", "type_id", "type_ids", "document_scope", "currency", "check", "severity", "field", "value", "source", "enabled"];
   const value = (entry, key) => key === "enabled" ? entry.enabled !== false : String(entry[key] ?? "");
   function updateActions() {
     state.setupDirty = inputs.some(key => value(rule, key) !== value(original, key));
@@ -397,8 +429,10 @@ function typeName(type) {
 }
 
 function matchesType(type) {
-  return !state.typeFilter || type === state.typeFilter || type === "ALL";
+  return !state.typeFilter || type === state.typeFilter || type === "ALL" || (Array.isArray(type) && (type.includes("ALL") || type.includes(state.typeFilter)));
 }
+function ruleScope(rule) { return rule.type_ids?.length ? rule.type_ids : rule.type_id; }
+function ruleScopeName(rule) { const scope = ruleScope(rule); return Array.isArray(scope) ? scope.map(typeName).join(", ") : typeName(scope); }
 
 function entryPart(kind) { return kind === "rule" ? "rules" : "pending_changes"; }
 function entryKey(kind, id) { return `${kind}/${id}`; }
@@ -599,7 +633,7 @@ function ruleRow(rule) {
     const original = state.config.rules.find(item => item.id === rule.id);
     const details = el("div", { class: "setup-row-details" },
       rule.reason ? el("p", { text: rule.reason }) : null, ruleInputs(rule, inboxEdited, true), rowError("rule", rule.id));
-    return setupRow(original.name || original.id, `New rule · ${typeName(original.type_id)}`, details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
+    return setupRow(original.name || original.id, `New rule · ${ruleScopeName(original)}`, details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
   }
   const edit = button("Edit rule", () => {
     state.editRule = rule.id;
@@ -615,13 +649,13 @@ function ruleRow(rule) {
     el("p", { class: "muted small", text: [CHECK_LABEL[rule.check], rule.field, rule.value,
       rule.severity === "warning" ? "Warning" : "Error"].filter(Boolean).join(" · ") }),
     edit);
-  const meta = [typeName(rule.type_id), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
+  const meta = [ruleScopeName(rule), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
   return setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
 }
 
 function rulesView() {
   const rules = state.draft.rules.filter(rule => rule.status === "confirmed");
-  const visible = rules.filter(rule => matchesType(rule.type_id));
+  const visible = rules.filter(rule => matchesType(ruleScope(rule)));
   return el("div", {}, el("div", { class: "setup-list-head" }, el("h3", { text: "Confirmed rules" }),
     el("div", { class: "action-row" }, rules.length ? filterBar() : null, addButton("rules"))),
     visible.length ? el("div", { class: "setup-list" }, visible.map(ruleRow))
@@ -926,7 +960,7 @@ function changeType(change) {
 
 function inboxView() {
   const changes = state.draft.pending_changes.filter(change => matchesType(changeType(change)));
-  const visible = new Set(state.config.rules.filter(rule => rule.status === "proposed" && matchesType(rule.type_id)).map(rule => rule.id));
+  const visible = new Set(state.config.rules.filter(rule => rule.status === "proposed" && matchesType(ruleScope(rule))).map(rule => rule.id));
   const rules = state.draft.rules.filter(rule => visible.has(rule.id));
   const entries = [...rules.map(item => ({ kind: "rule", item })), ...changes.map(item => ({ kind: "change", item }))];
   const count = pendingCount();

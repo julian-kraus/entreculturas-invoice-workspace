@@ -64,6 +64,34 @@ def test_values():
     assert parse_date("28 août 2025").isoformat() == "2025-08-28"
     assert parse_date("12 de marzo de 2026").isoformat() == "2026-03-12"
     assert parse_date("03/04/2025").isoformat() == "2025-04-03"
+    assert parse_date("Oct. 3, 2024").isoformat() == "2024-10-03"
+    assert parse_date("October 3 2024").isoformat() == "2024-10-03"
+    assert parse_date("31-Dec-2024").isoformat() == "2024-12-31"
+    assert parse_date("18 Septembre 2025").isoformat() == "2025-09-18"
+    assert parse_date("28-10-25").isoformat() == "2025-10-28"
+    assert parse_date("Feb. 30, 2024") is None
+
+
+def test_preview_and_visual_completeness(project):
+    rules_path = common.project_dir(project) / "rules.json"
+    rules = common.load_json(rules_path)
+    rules.extend([
+        {"id": "COMMON", "type_id": "ALL", "name": "Common", "check": "visual", "status": "confirmed"},
+        {"id": "OTHER", "type_id": "OTHER", "name": "Other", "check": "visual", "status": "confirmed"},
+    ])
+    common.save_json(rules_path, rules)
+    reading = draft()
+    with pytest.raises(common.WorkspaceError, match="COMMON"):
+        results.save(project, "receipt-a", reading, dry_run=True)
+    assert not common.result_path(project, "receipt-a").exists()
+    reading["visual"]["COMMON"] = {"verdict": "not_applicable", "reason": "This is not a flight."}
+    preview = results.save(project, "receipt-a", reading, dry_run=True)
+    assert not common.result_path(project, "receipt-a").exists()
+    assert {r["rule_id"]: r["outcome"] for r in preview["rule_results"]}["COMMON"] == "not_applicable"
+    reading["visual"]["COMMON"]["reason"] = ""
+    with pytest.raises(common.WorkspaceError, match="reason for not_applicable"):
+        results.save(project, "receipt-a", reading)
+    assert not common.result_path(project, "receipt-a").exists()
 
 
 def test_grid_boxes():
@@ -377,6 +405,7 @@ def test_rules_propose_accepts_project_information_source(project):
         "field": "invoice_date", "severity": "error", "source": PROJECT_INFO,
         "description": "The invoice date falls between the project start and end dates.",
         "hint": "Look at the invoice date near the top of the page.",
+        "reason": "The project information requires dates within the period.",
     }])
     stored = {r["id"]: r for r in common.load_json(common.PROJECTS / project / "rules.json")}
     assert stored[added[0]]["source"] == PROJECT_INFO
@@ -419,3 +448,220 @@ def test_two_project_proposals_cannot_leave_start_after_end(project):
     saved = json.loads((folder / "project.json").read_text())
     assert saved["period_start"] == "2025-06-01" and saved["period_end"] != "2025-03-01"
     assert original != (folder / "project.json").read_bytes()
+
+
+def test_page_orientation_reports_suggestions_without_rotating(monkeypatch):
+    from types import SimpleNamespace
+    import pages
+
+    monkeypatch.setattr(pages.shutil, "which", lambda _: "/usr/bin/tesseract")
+    observed = []
+
+    def orientation(*args, **kwargs):
+        observed.append(kwargs["input"])
+        return SimpleNamespace(returncode=0, stdout=b"Rotate: 90\nOrientation confidence: 18.0\n")
+
+    monkeypatch.setattr(pages.subprocess, "run", orientation)
+    image = Image.new("RGB", (240, 360), "white")
+    assert pages.detect_orientation(image) == {
+        "status": "possibly_rotated", "suggested_clockwise_degrees": 90,
+    }
+    assert image.size == (240, 360)
+    assert observed
+    monkeypatch.setattr(pages.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=0, stdout=b"Rotate: 90\nOrientation confidence: 2.0\n"))
+    assert pages.detect_orientation(image)["status"] == "uncertain"
+    monkeypatch.setattr(pages.shutil, "which", lambda _: None)
+    assert pages.detect_orientation(image)["status"] == "not_assessed"
+
+
+def test_whole_region_and_explicit_coordinates_generate_verified_boxes(tmp_path, capsys):
+    page = tmp_path / "page.png"
+    Image.new("RGB", (120, 160), "white").save(page)
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"whole": "A1:B2", "precise": {"box": [0.1, 0.2, 0.6, 0.8]}}))
+    assert grid.main(["finalize", str(page), str(spec)]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["boxes"]["whole"] == [0, 0, round(2 / 12, 4), round(2 / 16, 4)]
+    assert data["boxes"]["precise"] == [0.1, 0.2, 0.6, 0.8]
+    assert (tmp_path / "page-check.png").is_file()
+    spec.write_text(json.dumps({"invalid": {"box": [0.1, 0.2, 1.2, 0.8]}}))
+    assert grid.main(["finalize", str(page), str(spec)]) == 1
+    assert "within the page" in capsys.readouterr().err
+
+
+def test_scratch_directories_are_unique_and_live_under_invoice_work(project, monkeypatch, capsys):
+    import pages
+
+    monkeypatch.setattr(pages, "current_project", lambda: project)
+    monkeypatch.setattr(sys, "argv", ["pages.py", "scratch", "receipt-a"])
+    assert pages.main() == 0
+    first = json.loads(capsys.readouterr().out)["scratch"]
+    assert pages.main() == 0
+    second = json.loads(capsys.readouterr().out)["scratch"]
+    assert first != second
+    assert (common.ROOT / first).is_dir()
+    assert (common.ROOT / second).is_dir()
+    assert (common.ROOT / first).parent == common.work_dir(project, "receipt-a")
+
+
+def test_inspect_includes_project_snapshot_for_recorded_config_digest(project):
+    snapshot = results.inspect(project, "receipt-a")
+    assert snapshot["project_config"]["project"]["slug"] == project
+    assert snapshot["config_digest"] == results.input_digests(project, "receipt-a")["config_digest"]
+    assert snapshot["project_config"]["confirmed_rules"]
+
+
+def test_proposal_snapshots_confirmed_correction_without_values(project):
+    import proposals
+
+    path = common.result_path(project, "receipt-a")
+    common.save_json(path, {"type_id": "VOL", "fields": {"total_amount": {"value": "PERSONAL-OLD"}},
+                            "review": {"status": "confirmed", "fields": {"total_amount": "PERSONAL-NEW"}}})
+    proposal_id, = proposals.propose(project, [{"kind": "field", "target": "F1", "changes": {"hint": "Different instruction"},
+                                               "reason": "A correction", "evidence": ["receipt-a"]}])
+    created = next(p for p in proposals.pending(project) if p["id"] == proposal_id)
+    snapshot = created["correction_snapshot"]
+    assert snapshot == [{"invoice": "receipt-a", "field_corrections": ["F1"], "rule_corrections": []}]
+    assert "PERSONAL-OLD" not in str(snapshot) and "PERSONAL-NEW" not in str(snapshot)
+    common.save_json(path, {"type_id": "VOL", "review": {"status": "confirmed", "fields": {}}})
+    assert proposals.pending(project)[0]["correction_snapshot"] == snapshot
+
+
+def test_feedback_summary_omits_personal_and_unstructured_content(project):
+    import proposals
+
+    base = common.PROJECTS / project
+    common.save_json(base / "results" / "private-name.json", {
+        "type_id": "VOLUNTARIOS", "fields": {"total_amount": {"value": "PRIVATE-ORIGINAL"}},
+        "review": {"status": "confirmed", "fields": {"total_amount": "PRIVATE-CORRECTED"},
+                   "rules": {"PRIVATE-ID": "failed"}, "rule_reasons": {"PRIVATE-ID": "PRIVATE-REASON"}}})
+    common.save_json(base / "results" / "draft.json", {"review": {"status": "draft", "fields": {"x": "PRIVATE-DRAFT"}}})
+    common.save_json(base / "learnings.json", [{"tip": "PRIVATE-TIP"}])
+    common.save_json(base / "proposals.json", [{"status": "approved", "reason": "PRIVATE-PROPOSAL"}])
+    (base / "history.jsonl").write_text(json.dumps({"who": "PRIVATE-PERSON", "detail": "PRIVATE-HISTORY"}) + "\n")
+    summary = proposals.feedback_summary(project)
+    assert summary["confirmed_reviews"] == 1
+    assert summary["corrected_fields"] == 1
+    assert summary["corrected_or_explained_rules"] == 1
+    assert summary["saved_tips"] == 1 and summary["proposals"]["approved"] == 1
+    assert summary["recorded_history_entries"] == 1
+    assert "PRIVATE" not in json.dumps(summary) and "private-name" not in json.dumps(summary)
+
+
+def test_multi_type_rules_validate_scope_and_report_duplicates(project):
+    import rules
+    config = common.load_config(project)
+    existing_type = config["invoice_types"][0]["id"]
+    other = {"id": "SECOND", "name": "Second"}
+    common.save_json(common.project_dir(project) / "invoice_types.json", config["invoice_types"] + [other])
+    fields = config["fields"] + [{"id": "SECOND_DATE", "type_id": "SECOND", "name": "invoice_date", "label": "Date"}]
+    common.save_json(common.project_dir(project) / "fields.json", fields)
+    draft = {"type_ids": [existing_type, "SECOND"], "check": "required", "field": "invoice_date",
+             "name": "Date present", "description": "Invoice date is required.", "hint": "Invoice",
+             "source": "Guide, page 1", "reason": "The guide requires the date."}
+    first = rules.propose(project, [draft])[0]
+    saved = next(r for r in common.load_json(common.project_dir(project) / "rules.json") if r["id"] == first)
+    assert rules.rule_applies(saved, existing_type) and rules.rule_applies(saved, "SECOND")
+    warnings = []
+    rules.propose(project, [draft | {"name": "Date is provided"}], warnings=warnings)
+    assert any(item["matches"] == first for item in warnings)
+    with pytest.raises(common.WorkspaceError, match="Missing for"):
+        rules.propose(project, [draft | {"type_ids": ["ALL"], "field": "total_amount"}])
+    with pytest.raises(common.WorkspaceError, match="explain"):
+        rules.propose(project, [draft | {"reason": ""}])
+    with pytest.raises(common.WorkspaceError, match="valid pattern"):
+        rules.propose(project, [draft | {"check": "regex", "value": "["}])
+
+
+def test_currency_range_converts_only_known_currencies():
+    from checks import apply_rule
+    rule = {"id": "MONEY", "check": "range", "field": "total_amount", "value": ",100",
+            "currency": "EUR"}
+    project = {"currency": "XAF", "reporting_currency": "EUR", "exchange_rate": "655.957"}
+    fields = {"total_amount": {"status": "found", "value": "65595.7"},
+              "currency": {"status": "found", "value": "XAF"}}
+    assert apply_rule(rule, {}, fields, project)["outcome"] == "passed"
+    fields["total_amount"]["value"] = "65596.7"
+    assert apply_rule(rule, {}, fields, project)["outcome"] == "failed"
+    assert apply_rule(rule, {}, fields, project | {"exchange_rate": ""})["outcome"] == "unclear"
+    fields["currency"]["value"] = "USD"
+    assert apply_rule(rule, {}, fields, project)["outcome"] == "unclear"
+    fields["currency"]["value"] = "EUR"
+    fields["total_amount"]["value"] = "99"
+    assert apply_rule(rule, {}, fields, project | {"exchange_rate": ""})["outcome"] == "passed"
+    assert apply_rule(rule | {"currency": ""}, {}, fields, {})["outcome"] == "passed"
+
+
+def test_scoped_project_view_includes_shared_rule_metadata(project):
+    import project as project_tool
+    config = common.load_config(project)
+    first = config["invoice_types"][0]["id"]
+    common.save_json(common.project_dir(project) / "invoice_types.json",
+                     config["invoice_types"] + [{"id": "SECOND", "name": "Second", "enabled": True}])
+    rule = {"id": "SHARED", "type_id": first, "type_ids": [first, "SECOND"], "name": "Supplier stamp",
+            "check": "visual", "document_scope": "supplier_invoice", "currency": "",
+            "status": "confirmed"}
+    common.save_json(common.project_dir(project) / "rules.json", [rule])
+    shown = project_tool.show(project, type_id="SECOND")
+    assert shown["visual_rules_to_judge"][0]["id"] == "SHARED"
+    assert shown["visual_rules_to_judge"][0]["document_scope"] == "supplier_invoice"
+    assert shown["visual_rules_to_judge"][0]["type_ids"] == [first, "SECOND"]
+
+
+def test_uncertain_values_do_not_pass_structured_rules():
+    from checks import apply_rule
+    field = {"total_amount": {"status": "uncertain", "value": "50"},
+             "currency": {"status": "found", "value": "EUR"}}
+    rule = {"id": "MONEY", "check": "range", "field": "total_amount",
+            "value": ",100", "currency": "EUR"}
+    assert apply_rule(rule, {}, field, {})["outcome"] == "unclear"
+    assert apply_rule(rule | {"check": "regex", "value": "50", "currency": ""}, {}, field, {})["outcome"] == "unclear"
+
+
+def test_confirming_legacy_all_rule_checks_every_type(project):
+    import rules
+    config = common.load_config(project)
+    common.save_json(common.project_dir(project) / "invoice_types.json",
+                     config["invoice_types"] + [{"id": "SECOND", "name": "Second"}])
+    pending = {"id": "OLD", "type_id": "ALL", "name": "Amount", "check": "required",
+               "field": "total_amount", "status": "proposed"}
+    common.save_json(common.project_dir(project) / "rules.json", [pending])
+    with pytest.raises(common.WorkspaceError, match="Missing for: SECOND"):
+        rules.set_rule_status(project, "OLD", "confirmed", "staff", expected=pending)
+    assert common.load_config(project)["rules"][0]["status"] == "proposed"
+    assert rules.set_rule_status(project, "OLD", "rejected", "staff", expected=pending)["status"] == "rejected"
+
+
+def test_all_scope_accepts_implicit_standard_field(project):
+    import rules
+    config = common.load_config(project)
+    common.save_json(common.project_dir(project) / "invoice_types.json",
+                     config["invoice_types"] + [{"id": "SECOND", "name": "Second"}])
+    rule = {"type_id": "ALL", "name": "Payment method", "check": "required", "field": "payment_method",
+            "source": "Guide, page 1", "description": "Include payment method.", "hint": "Payment proof",
+            "reason": "The guide requires proof of payment."}
+    assert rules.propose(project, [rule])
+
+
+def test_compact_inspection_and_scoped_configuration_are_digest_checked(project):
+    snapshot = results.inspect(project, "receipt-a", compact=True)
+    assert set(snapshot["project_config"]) == {"project", "invoice_types"}
+    type_id = snapshot["project_config"]["invoice_types"][0]["id"]
+    scoped = results.scoped_config(project, "receipt-a", type_id,
+                                   snapshot["source_digest"], snapshot["config_digest"])
+    assert type_id in scoped["fields_by_type"]
+    assert scoped["visual_rules_to_judge"]
+    config = common.load_json(common.project_dir(project) / "project.json")
+    common.save_json(common.project_dir(project) / "project.json", config | {"notes": "Changed"})
+    with pytest.raises(results.ReviewConflict, match="changed after inspection"):
+        results.scoped_config(project, "receipt-a", type_id, snapshot["source_digest"], snapshot["config_digest"])
+
+
+@pytest.mark.parametrize("check", ["required", "range", "regex", "enum", "date_in_period"])
+@pytest.mark.parametrize("value", [None, "", "50"])
+def test_uncertain_field_never_produces_a_definite_outcome(check, value):
+    from checks import apply_rule
+    field = {"total_amount": {"status": "uncertain", "value": value}}
+    rule = {"id": "RULE", "check": check, "field": "total_amount", "value": ",100"}
+    assert apply_rule(rule, {}, field, {})["outcome"] == "unclear"

@@ -12,6 +12,8 @@ Usage:
       Writes <page>-sheet.png: each range enlarged with the finer a-d / 1-4 grid.
   ./.tools/uv run tools/grid.py finalize <page.png> <spec.json>
       spec: {"total_amount": {"cells": "J8:K8", "sub": "a2:d3"}, "stamp": {"cells": "E6:I8"}}
+      A string range boxes the entire region directly; a box can also be supplied as
+      {"box": [left, top, right, bottom]} using fractions between 0 and 1.
       Prints the final boxes (fractions of the page) and writes <page>-check.png showing
       each box in red with some surrounding context. Look at it to confirm every value
       sits fully inside its red frame.
@@ -20,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -149,7 +152,9 @@ def make_sheet(page: Image.Image, spec: dict) -> Image.Image:
             for j in range(SUB_ROWS):
                 draw.text((i * cw / len(SUB_COLS) + 2, j * ch / SUB_ROWS + 1), f"{letter}{j + 1}",
                           fill=GRID_COLOR, font=sub_font, stroke_width=1, stroke_fill=(255, 255, 255))
-        parts.append(_titled(crop, f"{name}  ({cells})"))
+        box = range_box(cells)
+        bounds = ", ".join(f"{value:.4f}" for value in box)
+        parts.append(_titled(crop, f"{name}  ({cells}) · {bounds}"))
     return _stack(parts)
 
 
@@ -198,7 +203,20 @@ def main(argv: list[str]) -> int:
         boxes = {}
         for name, entry in spec.items():
             entry = {"cells": entry} if isinstance(entry, str) else entry
-            boxes[name] = refine_box(entry["cells"], entry.get("sub"))
+            if not isinstance(entry, dict):
+                raise GridError(f"'{name}' must be a cell range or an object.")
+            if "box" in entry:
+                box = entry["box"]
+                if (not isinstance(box, list) or len(box) != 4 or
+                    any(not isinstance(value, (int, float)) or isinstance(value, bool) or
+                        not math.isfinite(value) for value in box)):
+                    raise GridError(f"'{name}' needs four numeric coordinates.")
+                left, top, right, bottom = box
+                if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
+                    raise GridError(f"'{name}' coordinates must form a box within the page.")
+                boxes[name] = [round(value, 4) for value in box]
+            else:
+                boxes[name] = refine_box(entry["cells"], entry.get("sub"))
         out = _out_path(page_path, "check")
         make_check(page, boxes).save(out)
         print(json.dumps({"boxes": boxes, "check_image": str(out)}))

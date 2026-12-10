@@ -35,10 +35,25 @@ def marks_for(result: dict) -> list[dict]:
             items.append({"label": outcome["name"], "rule_id": outcome["rule_id"], "page": evidence["page"], "box": evidence["box"],
                           "kind": outcome["outcome"]})
             used.add((evidence["page"], tuple(evidence["box"])))
+        for index, supplier in enumerate(outcome.get("supplier_results") or [], 1):
+            location = supplier.get("evidence") or {}
+            key = (location.get("page"), tuple(location.get("box") or []))
+            if location.get("box") and key not in used and supplier.get("outcome") in COLORS:
+                items.append({"label": f"{outcome['name']} · supplier invoice {index}",
+                              "page": location["page"], "box": location["box"],
+                              "kind": supplier["outcome"]})
+                used.add(key)
     for name, field in final_fields(result).items():
         if field.get("box") and (field.get("page"), tuple(field["box"])) not in used:
             items.append({"label": name, "page": field["page"], "box": field["box"],
                           "kind": "unclear" if field.get("status") == "uncertain" else "field"})
+    from bundles import final_supplier_invoices
+    for index, supplier in enumerate(final_supplier_invoices(result), 1):
+        for name, field in supplier.get("fields", {}).items():
+            if field.get("box") and (field.get("page"), tuple(field["box"])) not in used:
+                items.append({"label": f"supplier_invoice_{index}.{name}", "page": field["page"],
+                              "box": field["box"], "kind": "unclear" if field.get("status") == "uncertain" else "field"})
+                used.add((field["page"], tuple(field["box"])))
     for number, item in enumerate(items, start=1):
         item["number"] = number
     return items
