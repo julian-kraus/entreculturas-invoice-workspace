@@ -1072,3 +1072,12 @@ def test_an_invoice_with_a_damaged_result_can_be_deleted(demo, damaged):
     assert not common.invoice_files(demo)
     assert not common.result_path(demo, "receipt-a").exists()
     assert deletion_entries("invoice deleted")
+
+
+def test_a_field_cannot_be_deleted_if_a_switched_off_field_would_then_fill_the_total(demo, api):
+    fields = items("fields") + [{"id": "F_GRAND", "type_id": "DOC", "name": "grand_total", "label": "Grand total",
+                                 "kind": "amount", "export_key": "total_local"}]
+    fields = [f | {"enabled": False} if f["id"] == "F_TOT" else f for f in fields]
+    api(f"/api/config/fields?project={demo}", {"value": fields}, method="PUT")
+    impact = deletion.impact(demo, "field", "F_GRAND")
+    assert any("switched off" in text for text in impact["blocked"])

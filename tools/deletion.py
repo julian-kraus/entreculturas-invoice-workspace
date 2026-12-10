@@ -25,7 +25,7 @@ from common import (
     WorkspaceError, ambiguous_invoice_ids, check_id, invoice_display_name, invoice_files, load_json, log, now_iso,
     project_dir, result_path, save_json, slugify, work_dir,
 )
-from expenses import feeds_amounts
+from expenses import feeds_amounts, validate_fields
 from proposals import path as proposals_path
 from results import reconcile_effects
 from review_lock import review_lock
@@ -287,6 +287,11 @@ def _impact_field(slug: str, item_id: str) -> dict:
     if used:
         impact["blocked"].append(f"{_plural(used, 'checked invoice was', 'checked invoices were')} read with this field.")
     impact["blocked"] += _unreadable(slug)
+    try:
+        validate_fields([f for f in _items(slug, "field") if f.get("id") != item_id])
+    except WorkspaceError:
+        impact["blocked"].append("Without it, the amounts in euros would come from a field that is switched off. "
+                                 "Switch that field on first.")
     impact["offer_switch_off"] = (bool(impact["blocked"]) and field.get("enabled") is not False
                                   and not feeds_amounts(field, _items(slug, "field")))
     if rejected:
