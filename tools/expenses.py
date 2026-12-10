@@ -79,10 +79,26 @@ def export_map(config: dict, type_id: str) -> dict[str, str]:
     return mapping
 
 
+AMOUNT_KEYS = ("total_local", "currency")
+
+
+def feeds_amounts(field: dict) -> bool:
+    """Whether the euro amounts are worked out from this field (its export column is the total or the currency)."""
+    key = field["export_key"] if "export_key" in field else DEFAULT_EXPORT_KEYS.get(field.get("name"))
+    return key in AMOUNT_KEYS
+
+
 def validate_fields(fields: list[dict]) -> None:
-    """Refuse unknown export columns and two fields of one type used as the same column."""
+    """Refuse unknown export columns, two fields of one type used as the same column, and switching off the
+    fields the euro amounts are worked out from."""
     seen = set()
     for field in fields:
+        name = field.get("label") or field.get("name")
+        if "enabled" in field and not isinstance(field["enabled"], bool):
+            raise WorkspaceError(f"Choose whether '{name}' is in use.")
+        if field.get("enabled") is False and feeds_amounts(field):
+            raise WorkspaceError(f"'{name}' is used for the amounts in euros, so it can't be switched off. "
+                                 "Set \"Use in export as\" to \"Not used in export\" first if it isn't needed.")
         key = field.get("export_key")
         if key in (None, ""):
             continue

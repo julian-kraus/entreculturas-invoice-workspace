@@ -182,6 +182,8 @@ export async function confirmDelete(kind, id, { trigger } = {}) {
   document.body.append(dialog);
   return new Promise((resolve) => {
     let answer = null;
+    let busy = false;
+    dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
     dialog.addEventListener("close", () => {
       dialog.remove();
       if (trigger?.isConnected) trigger.focus();
@@ -190,7 +192,7 @@ export async function confirmDelete(kind, id, { trigger } = {}) {
     no.onclick = () => dialog.close();
     switchOff.onclick = () => { answer = "switch-off"; dialog.close(); };
     yes.onclick = async () => {
-      yes.disabled = true;
+      yes.disabled = no.disabled = busy = true;
       error.textContent = "";
       try {
         await api("POST", "/api/delete", { kind, id, expected: impact.expected, confirmed: impact.needs_checkbox ? tick.checked : false }, project);
@@ -198,6 +200,7 @@ export async function confirmDelete(kind, id, { trigger } = {}) {
         dialog.close();
       } catch (problem) {
         error.textContent = problem.message;
+        busy = no.disabled = false;
         yes.disabled = impact.needs_checkbox && !tick.checked;
       }
     };

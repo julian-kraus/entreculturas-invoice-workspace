@@ -595,13 +595,16 @@ async function saveInUse(part, id, inUse, trigger) {
 function deleteButton(kind, item, label, text = "Delete") {
   const project = loadedProject;
   return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog",
-    "aria-label": `Delete ${label}`, text, onclick: async event => {
+    "aria-label": `${text} ${label}`, text, onclick: async event => {
       const trigger = event.currentTarget;
       if (!setupIdle() || project !== state.current) return;
       try {
         const answer = await confirmDelete(kind, item.id ?? item, { trigger });
         if (project !== state.current || state.tab !== "setup") return;
-        if (answer === "switch-off") await saveInUse(PART_OF[kind], item.id, false);
+        if (answer === "switch-off") {
+          await saveInUse(PART_OF[kind], item.id, false);
+          document.querySelector(`[aria-label="${CSS.escape(`Switch on ${label}`)}"]`)?.focus();
+        }
         if (answer === "deleted") {
           notify(`Deleted "${label}".`);
           await loadSetup();

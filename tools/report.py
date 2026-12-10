@@ -174,7 +174,7 @@ def build_setup(slug: str, who: str = "staff") -> str:
     book = Workbook()
     sheets = [
         ("Invoice types", ["id", "name", "budget_line", "description", "what_to_look_for", "enabled"], config["invoice_types"]),
-        ("Fields to extract", ["id", "type_id", "label", "name", "kind", "required", "hint", "export_key"], config["fields"]),
+        ("Fields to extract", ["id", "type_id", "label", "name", "kind", "required", "hint", "export_key", "enabled"], config["fields"]),
         ("Rules", ["id", "type_id", "status", "name", "check", "field", "value", "severity", "description", "hint", "source", "enabled"], config["rules"]),
         ("Tips", ["id", "type_id", "text", "source_invoice", "created", "active"], config["learnings"]),
     ]

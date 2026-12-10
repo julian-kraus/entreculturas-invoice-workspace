@@ -20,11 +20,14 @@ import shutil
 from pathlib import Path
 
 import detect_rules
+from checks import DUPLICATE_RULE
 from common import (
     WorkspaceError, ambiguous_invoice_ids, check_id, invoice_display_name, invoice_files, load_json, log, now_iso,
     project_dir, result_path, save_json, slugify, work_dir,
 )
+from expenses import feeds_amounts
 from proposals import path as proposals_path
+from results import reconcile_effects
 from review_lock import review_lock
 
 KINDS = ("invoice", "guideline", "rule", "invoice_type", "field", "tip")
@@ -149,8 +152,8 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
     impact = _base("invoice", item_id, invoice_display_name(slug, item_id, source=source), expected)
     same_stem = [path for path in invoice_files(slug).values() if slugify(path.stem) == slugify(source.stem)]
     if len(same_stem) > 1 or item_id in ambiguous_invoice_ids(slug):
-        impact["blocked"].append("Several invoice files share this name, so deleting one could mix up their "
-                                 "results. Ask for help to remove it.")
+        impact["blocked"].append("Several invoice files share this name, so deleting one here could mix up their "
+                                 "results. Ask the person who maintains this workspace to remove it.")
     review = (stored or {}).get("review") or {}
     impact["also_deleted"].append("The invoice file.")
     if result_file.exists():
@@ -161,13 +164,20 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
         impact["also_deleted"].append("Earlier confirmed reviews kept for reference.")
     if (result_file.parent / "marked" / item_id).exists():
         impact["also_deleted"].append("The marked PDF.")
-    impact["kept"] = ["Its file name and status in History, but not the values read from it.",
+    impact["kept"] = ["The deletion entry in History keeps only the file name and status. Earlier History entries stay as they are.",
                       "Reports and tables you already downloaded don't change."]
+    flagged = sum(1 for stored in _results(slug) if stored and stored.get("invoice") != item_id and any(
+        finding.get("rule_id") == DUPLICATE_RULE and item_id in str(finding.get("message", ""))
+        for finding in stored.get("rule_results") or []))
+    if flagged:
+        impact["kept"].append(f"{_plural(flagged, 'other invoice still warns', 'other invoices still warn')} about the "
+                              "same invoice number until checked again or its review is saved.")
     impact["needs_checkbox"] = review.get("status") == "confirmed"
     return impact
 
 
 def _delete_invoice(slug: str, item_id: str, who: str) -> dict:
+    reconcile_effects(slug, item_id)  # write a review's History entry and tip before its result goes
     source, stored = _invoice(slug, item_id)
     stored = stored or {}
     review = stored.get("review") or {}
@@ -205,9 +215,8 @@ def _impact_guideline(slug: str, item_id: str) -> dict:
     if detect_rules.status(slug).get("status") == "running":
         impact["blocked"].append("Rules are being looked for in the guidelines right now. Try again when that has finished.")
     impact["also_deleted"].append("The guideline file.")
-    names = (item_id.lower(), Path(item_id).stem.lower())
     citing = [rule.get("name") or rule["id"] for rule in _items(slug, "rule")
-              if any(name in str(rule.get("source") or "").lower() for name in names)]
+              if item_id.lower() in str(rule.get("source") or "").lower()]
     if citing:
         impact["kept"].append(f"{_plural(len(citing), 'rule cites', 'rules cite')} this document and "
                               f"{'stays' if len(citing) == 1 else 'stay'}: {_quoted(citing)}.")
@@ -225,6 +234,13 @@ def _impact_rule(slug: str, item_id: str) -> dict:
     rule = _find(slug, "rule", item_id)
     impact = _base("rule", item_id, rule.get("name") or item_id, rule)
     impact["also_deleted"] += _inbox_sentence(slug, {("rule", item_id)})
+    decided = sum(1 for stored in _results(slug) if stored and (
+        item_id in ((stored.get("review") or {}).get("rules") or {})
+        or item_id in ((stored.get("review") or {}).get("rule_reasons") or {})))
+    if decided:
+        impact["also_deleted"].append(f"Your decision on this rule in {_plural(decided, 'reviewed invoice')}, "
+                                      "the next time each review is saved.")
+        impact["needs_checkbox"] = True
     if rule.get("status") == "confirmed":
         impact["kept"].append("Invoices already checked keep this finding until they are checked again "
                               "or their review is saved.")
@@ -264,7 +280,7 @@ def _impact_field(slug: str, item_id: str) -> dict:
     if used:
         impact["blocked"].append(f"{_plural(used, 'checked invoice has', 'checked invoices have')} a value for this field.")
     impact["blocked"] += _unreadable(slug)
-    impact["offer_switch_off"] = bool(impact["blocked"]) and field.get("enabled") is not False
+    impact["offer_switch_off"] = bool(impact["blocked"]) and field.get("enabled") is not False and not feeds_amounts(field)
     if rejected:
         impact["also_deleted"].append(f"{_plural(len(rejected), 'rejected rule')} on this field: "
                                       f"{_quoted(r.get('name') or r['id'] for r in rejected)}.")

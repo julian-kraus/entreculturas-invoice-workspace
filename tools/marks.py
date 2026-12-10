@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw
 
 import common
 from checks import final_fields
-from common import WorkspaceError, current_project, load_json, print_json, project_dir, rel, result_path, work_dir
+from common import WorkspaceError, current_project, load_config, load_json, print_json, project_dir, rel, result_path, work_dir
+from expenses import switched_off
 from grid import font, to_pixels
 from pages import render
 
@@ -22,8 +23,10 @@ COLORS = {"passed": (30, 125, 80), "failed": (190, 50, 40), "unclear": (200, 130
           "not_applicable": (82, 98, 109), "field": (40, 80, 170)}
 
 
-def marks_for(result: dict) -> list[dict]:
-    """One numbered mark per finding with evidence, then per located field without a finding."""
+def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
+    """One numbered mark per finding with evidence, then per located field without a finding.
+
+    `hidden` names switched-off fields, which get no mark."""
     items, used = [], set()
     for outcome in result.get("rule_results", []):
         evidence = outcome.get("evidence")
@@ -36,6 +39,8 @@ def marks_for(result: dict) -> list[dict]:
                           "kind": outcome["outcome"]})
             used.add((evidence["page"], tuple(evidence["box"])))
     for name, field in final_fields(result).items():
+        if name in hidden:
+            continue
         if field.get("box") and (field.get("page"), tuple(field["box"])) not in used:
             items.append({"label": name, "page": field["page"], "box": field["box"],
                           "kind": "unclear" if field.get("status") == "uncertain" else "field"})
@@ -108,7 +113,7 @@ def draw(slug: str, invoice_id: str, *, result: dict | None = None,
     if out_dir is None:
         out_dir = work_dir(slug, invoice_id) / "redrawn"
     out_dir.mkdir(parents=True, exist_ok=True)
-    items = marks_for(result)
+    items = marks_for(result, switched_off(load_config(slug), result.get("type_id")))
     if any(item["page"] < 1 or item["page"] > len(page_files) for item in items):
         raise WorkspaceError("An evidence box points to a page outside this document. Check its page number.")
     marked_pages, outputs = [], []

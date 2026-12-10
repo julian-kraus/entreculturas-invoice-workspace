@@ -44,7 +44,9 @@ from export import (  # noqa: E402
     available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
     read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
 )
-from expenses import DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
+from expenses import (  # noqa: E402
+    DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
+)
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
@@ -100,6 +102,10 @@ def invoice_list(slug: str) -> list[dict]:
             "reviewed": review.get("status") == "confirmed",
         })
     return items
+
+
+def hidden_fields(slug: str, result: dict) -> set[str]:
+    return switched_off(load_config(slug), result.get("type_id"))
 
 
 def page_images(slug: str, invoice_id: str, result: dict | None = None) -> tuple[list[str], str | None]:
@@ -443,14 +449,14 @@ class Handler(BaseHTTPRequestHandler):
             result = detail["result"]
             candidate = detail.get("candidate")
             if candidate:
-                candidate["marks"] = marks_for(candidate["result"])
+                candidate["marks"] = marks_for(candidate["result"], hidden_fields(slug, candidate["result"]))
                 candidate["pages"], candidate["pages_error"] = page_images(slug, invoice_id, candidate["result"])
             pdf = detail.get("marked_pdf")
             url = file_url(pdf, slug, download=True) if pdf else None
             pages, pages_error = page_images(slug, invoice_id, result)
             return self.send_json({**detail, "marked_pdf": url, "marked_pdf_url": url,
                                    "pages": pages, "pages_error": pages_error,
-                                   "marks": marks_for(result) if result else []})
+                                   "marks": marks_for(result, hidden_fields(slug, result)) if result else []})
         if path == "/api/proposals":
             rules = [r for r in load_config(slug)["rules"] if r.get("status") == "proposed"]
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
@@ -630,10 +636,10 @@ class Handler(BaseHTTPRequestHandler):
         file = project_dir(slug) / filename
         with SETUP_WRITE_LOCK, review_lock(slug):
             before = load_json(file, [] if kind is list else {})
-            if kind is list and {i.get("id") for i in before if isinstance(i, dict)} - set(ids):
-                raise WorkspaceError("Saving can't remove items. Use Delete on the item instead.")
             if "expected" in body and before != body["expected"]:
                 raise WorkspaceError("Someone changed this setup. Reopen Project setup to review the latest version.")
+            if kind is list and {i.get("id") for i in before if isinstance(i, dict)} - set(ids):
+                raise WorkspaceError("Saving can't remove items. Use Delete on the item instead.")
             save_json(file, value)
             changes = describe_changes(before, value)
             if changes["changed"]:

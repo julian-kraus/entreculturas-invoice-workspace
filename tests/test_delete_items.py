@@ -1,7 +1,6 @@
 """#11 deleting items from the workspace page: invoices, guidelines, rules, invoice types, fields and tips.
 
-Acceptance tests written against the planned interface (tools/deletion.py and the /api/delete routes do not
-exist yet). Invented data only.
+Acceptance tests for tools/deletion.py, the /api/delete routes and switching fields off. Invented data only.
 """
 
 import base64
@@ -222,11 +221,11 @@ def snapshot(workspace):
     return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
 
 
-def switch_field(api, field_id, enabled, slug=SLUG):
+def switch_field(api, field_id, enabled, slug=SLUG, **changes):
     fields = items("fields", slug)
     for field in fields:
         if field["id"] == field_id:
-            field["enabled"] = enabled
+            field.update(changes, enabled=enabled)
     api(f"/api/config/fields?project={slug}", {"value": fields}, method="PUT")
 
 
@@ -507,7 +506,7 @@ def test_deleted_rule_leaves_saved_results_until_the_next_review_save(demo):
     review("draft", rules={"R_STAMP": "passed"}, rule_reasons={"R_STAMP": "The stamp is on the back."})
     result_file = common.result_path(demo, "receipt-a")
     saved = result_file.read_bytes()
-    remove("rule", "R_STAMP")
+    remove("rule", "R_STAMP", confirmed=True)  # the review holds a decision on it
     assert result_file.read_bytes() == saved
     updated = review("draft", fields={"reference": "REF-8"})
     assert "R_STAMP" not in [finding["rule_id"] for finding in updated["rule_results"]]
@@ -533,9 +532,10 @@ def test_rule_edited_after_impact_is_not_deleted(demo, api, workspace):
 
 def test_field_checked_by_a_rule_is_blocked_and_offers_switching_off(demo, workspace):
     common.save_json(config_file("rules"), RULES + [PROPOSED_RULE])
-    for field_id, rule_name in (("F_TOT", "Total present"), ("F_NUM", "Invoice number present")):
+    for field_id, rule_name, switchable in (("F_TOT", "Total present", False),  # the euro amounts need it
+                                            ("F_NUM", "Invoice number present", True)):
         impact = deletion.impact(demo, "field", field_id)
-        assert impact["blocked"] and impact["offer_switch_off"] is True
+        assert impact["blocked"] and impact["offer_switch_off"] is switchable
         assert any(rule_name in text for text in impact["blocked"])
         before = snapshot(workspace)
         with pytest.raises(common.WorkspaceError):
@@ -699,11 +699,12 @@ def test_page_deletes_a_confirmed_invoice_only_with_the_checkbox(demo, api):
 
 
 def test_blocked_deletion_explains_itself_through_the_page(demo, api, workspace):
-    impact = api(f"/api/delete/impact?project={demo}&kind=field&id=F_TOT")
+    check()  # the reference now has a saved value
+    impact = api(f"/api/delete/impact?project={demo}&kind=field&id=F_REF")
     assert impact["blocked"] and impact["offer_switch_off"] is True
     before = snapshot(workspace)
     message = api_error(lambda: api(f"/api/delete?project={demo}", {
-        "kind": "field", "id": "F_TOT", "expected": impact["expected"], "confirmed": True}))
+        "kind": "field", "id": "F_REF", "expected": impact["expected"], "confirmed": True}))
     assert message
     assert snapshot(workspace) == before
 
@@ -808,7 +809,7 @@ def test_switched_off_field_is_not_asked_for(demo, api):
 
 def test_rules_on_a_switched_off_field_are_not_applied(demo, api):
     assert "R_TOT" in [rule["id"] for rule in project.show(demo)["confirmed_rules"]]
-    switch_field(api, "F_TOT", False)
+    switch_field(api, "F_TOT", False, export_key="")  # not used for the amounts any more
     assert "R_TOT" not in [rule["id"] for rule in project.show(demo)["confirmed_rules"]]
     switch_field(api, "F_TOT", True)
     check()
@@ -821,9 +822,9 @@ def test_rules_on_a_switched_off_field_are_not_applied(demo, api):
     assert "R_STAMP" in [finding["rule_id"] for finding in reviewed["rule_results"]]
 
 
-def export_total(slug=SLUG):
+def export_cell(header, slug=SLUG):
     table = export.export_table(slug, export.default_layout(), {})
-    column = table["headers"].index("Total in local currency")
+    column = table["headers"].index(header)
     row, = table["rows"]
     return row[column]
 
@@ -831,11 +832,29 @@ def export_total(slug=SLUG):
 def test_export_leaves_a_switched_off_field_empty(demo, api):
     check()
     review("confirmed")
-    assert export_total() not in (None, "", 0)
-    switch_field(api, "F_TOT", False)
-    assert export_total() is None
-    switch_field(api, "F_TOT", True)
-    assert export_total() not in (None, "", 0)
+    assert export_cell("Supplier") == SUPPLIER
+    switch_field(api, "F_SUP", False)
+    assert export_cell("Supplier") is None
+    assert export_cell("Total in local currency") not in (None, "", 0)
+    switch_field(api, "F_SUP", True)
+    assert export_cell("Supplier") == SUPPLIER
+
+
+@pytest.mark.parametrize("field_id", ["F_TOT", "F_CUR"])
+def test_fields_behind_the_euro_amounts_cannot_be_switched_off(demo, api, field_id):
+    check()
+    review("confirmed")
+    raw = config_file("fields").read_bytes()
+    fields = [f | {"enabled": False} if f["id"] == field_id else f for f in items("fields")]
+    message = api_error(lambda: api(f"/api/config/fields?project={demo}", {"value": fields}, method="PUT"))
+    assert "euro" in message
+    assert config_file("fields").read_bytes() == raw
+    assert deletion.impact(demo, "field", field_id)["offer_switch_off"] is False
+
+
+def test_in_use_must_be_yes_or_no(demo, api):
+    fields = [f | {"enabled": "false"} if f["id"] == "F_NOTE" else f for f in items("fields")]
+    api_error(lambda: api(f"/api/config/fields?project={demo}", {"value": fields}, method="PUT"))
 
 
 def test_switched_off_field_keeps_its_values_and_they_come_back(demo, api):
@@ -888,3 +907,62 @@ def test_old_project_without_proposals_file_supports_deletion(demo):
         remove(kind, item_id, confirmed=True)
     assert "R_STAMP" not in ids("rules") and "F_NOTE" not in ids("fields") and "VACIO" not in ids("invoice_types")
     assert proposals.pending(demo) == []
+
+
+# -- audit follow-ups --------------------------------------------------------------------
+
+def switch_rule(api, rule_id, enabled, slug=SLUG):
+    rules = [r | {"enabled": enabled} if r["id"] == rule_id else r for r in items("rules", slug)]
+    api(f"/api/config/rules?project={slug}", {"value": rules}, method="PUT")
+
+
+def test_review_decisions_survive_switching_a_rule_off_and_on(demo, api):
+    check(stamp="fail")
+    review("draft", rules={"R_STAMP": "passed"}, rule_reasons={"R_STAMP": "The stamp is on the back."})
+    switch_rule(api, "R_STAMP", False)
+    review("draft", fields={"reference": "REF-8"}, rules={})
+    switch_rule(api, "R_STAMP", True)
+    stored = common.load_json(common.result_path(demo, "receipt-a"))
+    assert stored["review"]["rules"]["R_STAMP"] == "passed"
+    assert stored["review"]["rule_reasons"]["R_STAMP"] == "The stamp is on the back."
+
+
+def test_rule_with_reviewer_decisions_needs_the_checkbox(demo):
+    assert deletion.impact(demo, "rule", "R_STAMP")["needs_checkbox"] is False
+    check(stamp="fail")
+    review("confirmed", rules={"R_STAMP": "passed"}, rule_reasons={"R_STAMP": "The stamp is on the back."})
+    impact = deletion.impact(demo, "rule", "R_STAMP")
+    assert impact["blocked"] == [] and impact["needs_checkbox"] is True
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "rule", "R_STAMP", expected=impact["expected"])
+    deletion.delete(demo, "rule", "R_STAMP", expected=impact["expected"], confirmed=True)
+    assert "R_STAMP" not in ids("rules")
+
+
+def test_stale_setup_save_reports_the_change_first(demo, api):
+    stale = items("rules")
+    rules = stale + [NEW_ITEMS["rules"]]
+    api(f"/api/config/rules?project={demo}", {"value": rules, "expected": stale}, method="PUT")
+    message = api_error(lambda: api(f"/api/config/rules?project={demo}", {"value": stale, "expected": stale},
+                                    method="PUT"))
+    assert "changed" in message
+
+
+def test_deleting_an_invoice_keeps_its_pending_review_effects(demo):
+    check()
+    path = common.result_path(demo, "receipt-a")
+    stored = common.load_json(path)
+    stored["_pending_effects"] = [{"id": "effect-1", "who": "staff", "action": "review saved", "at": "2025-01-01T00:00:00+00:00",
+                                   "type_id": "DOC", "tip": "", "detail": {"invoice": "receipt-a", "status": "draft"}}]
+    common.save_json(path, stored)
+    remove("invoice", "receipt-a")
+    actions = [json.loads(line)["action"] for line in history_lines()]
+    assert actions[-2:] == ["review saved", "invoice deleted"]
+
+
+def test_deleting_a_duplicate_says_the_other_copy_still_shows_the_warning(demo, api):
+    upload("receipt-b.png", api)
+    check()
+    check("receipt-b")
+    impact = deletion.impact(demo, "invoice", "receipt-a")  # receipt-b, checked later, warns about receipt-a
+    assert any("same invoice number" in text for text in impact["kept"])

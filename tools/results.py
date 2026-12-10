@@ -424,14 +424,19 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
                             "by": who, "at": now_iso(), "note": body.get("note", ""), "evidence": evidence} | expense
         check_result_split(result, config)
         result = checked_result(slug, result)
-        # Decisions, reasons and locations of rules that no longer apply (deleted or switched off) go.
+        # Decisions on deleted rules go. Rules that still exist but don't apply now (switched off, or on a
+        # switched-off field) keep the earlier decision, reason and location for when they come back.
         current = {o["rule_id"] for o in result.get("rule_results", [])}
+        resting = {r.get("id") for r in config["rules"]} - current
         saved_review = result["review"]
-        saved_review["rules"] = {k: v for k, v in saved_review["rules"].items() if k in current}
-        saved_review["rule_reasons"] = {k: v for k, v in saved_review["rule_reasons"].items() if k in current}
+        for key, earlier in (("rules", previous_review.get("rules")), ("rule_reasons", previous_review.get("rule_reasons"))):
+            saved_review[key] = ({k: v for k, v in (earlier or {}).items() if k in resting}
+                                 | {k: v for k, v in saved_review[key].items() if k in current})
         if isinstance(saved_review["evidence"].get("rules"), dict):
+            earlier = (previous_review.get("evidence") or {}).get("rules") or {}
             saved_review["evidence"] = saved_review["evidence"] | {
-                "rules": {k: v for k, v in saved_review["evidence"]["rules"].items() if k in current}}
+                "rules": {k: v for k, v in earlier.items() if k in resting}
+                | {k: v for k, v in saved_review["evidence"]["rules"].items() if k in current}}
         decisions, reasons = saved_review["rules"], saved_review["rule_reasons"]
         staged = is_confirmed(previous) and status == "draft"
         tip = (body.get("learning") or "").strip()
