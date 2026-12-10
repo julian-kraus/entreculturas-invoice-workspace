@@ -66,7 +66,7 @@ def _find(slug: str, kind: str, item_id: str) -> dict:
 
 
 def _results(slug: str):
-    """Every saved result and pending recheck, as dicts. An unreadable file is returned as None."""
+    """Per checked invoice, its saved result and any waiting recheck. An unreadable file is returned as None."""
     for path in sorted((project_dir(slug) / "results").glob("*.json")):
         if path.name.startswith("."):
             continue
@@ -77,14 +77,17 @@ def _results(slug: str):
         if not isinstance(stored, dict):
             yield None
             continue
-        yield stored
         candidate = (stored.get("pending_recheck") or {}).get("result")
-        if isinstance(candidate, dict):
-            yield candidate
+        yield [stored] + ([candidate] if isinstance(candidate, dict) else [])
+
+
+def _count(slug: str, test) -> int:
+    """How many checked invoices have a reading (saved or waiting) that passes the test."""
+    return sum(1 for readings in _results(slug) if readings and any(test(reading) for reading in readings))
 
 
 def _unreadable(slug: str) -> list[str]:
-    if any(stored is None for stored in _results(slug)):
+    if any(readings is None for readings in _results(slug)):
         return ["A saved check result can't be read, so it isn't clear whether it uses this item. "
                 "Ask for help to repair it first."]
     return []
@@ -166,7 +169,7 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
         impact["also_deleted"].append("The marked PDF.")
     impact["kept"] = ["The deletion entry in History keeps only the file name and status. Earlier History entries stay as they are.",
                       "Reports and tables you already downloaded don't change."]
-    flagged = sum(1 for stored in _results(slug) if stored and stored.get("invoice") != item_id and any(
+    flagged = _count(slug, lambda stored: stored.get("invoice") != item_id and any(
         finding.get("rule_id") == DUPLICATE_RULE and item_id in str(finding.get("message", ""))
         for finding in stored.get("rule_results") or []))
     if flagged:
@@ -234,12 +237,15 @@ def _impact_rule(slug: str, item_id: str) -> dict:
     rule = _find(slug, "rule", item_id)
     impact = _base("rule", item_id, rule.get("name") or item_id, rule)
     impact["also_deleted"] += _inbox_sentence(slug, {("rule", item_id)})
-    decided = sum(1 for stored in _results(slug) if stored and (
+    decided = _count(slug, lambda stored: (
         item_id in ((stored.get("review") or {}).get("rules") or {})
         or item_id in ((stored.get("review") or {}).get("rule_reasons") or {})))
     if decided:
         impact["also_deleted"].append(f"Your decision on this rule in {_plural(decided, 'reviewed invoice')}, "
                                       "the next time each review is saved.")
+        impact["needs_checkbox"] = True
+    if _unreadable(slug):
+        impact["kept"].append("A saved check result can't be read, so it may still hold a decision on this rule.")
         impact["needs_checkbox"] = True
     if rule.get("status") == "confirmed":
         impact["kept"].append("Invoices already checked keep this finding until they are checked again "
@@ -274,13 +280,14 @@ def _impact_field(slug: str, item_id: str) -> dict:
         impact["blocked"].append(f"The rule '{rule.get('name') or rule['id']}' checks this field. "
                                  "Change or delete that rule first.")
     name = field.get("name")
-    used = sum(1 for stored in _results(slug) if stored and stored.get("type_id") == field.get("type_id") and (
-        ((stored.get("fields") or {}).get(name) or {}).get("value") not in (None, "")
-        or name in ((stored.get("review") or {}).get("fields") or {})))
+    # A reading lists every field of its type, found or not, so any checked invoice of the type uses it.
+    used = _count(slug, lambda stored: stored.get("type_id") == field.get("type_id") and (
+        name in (stored.get("fields") or {}) or name in ((stored.get("review") or {}).get("fields") or {})))
     if used:
-        impact["blocked"].append(f"{_plural(used, 'checked invoice has', 'checked invoices have')} a value for this field.")
+        impact["blocked"].append(f"{_plural(used, 'checked invoice was', 'checked invoices were')} read with this field.")
     impact["blocked"] += _unreadable(slug)
-    impact["offer_switch_off"] = bool(impact["blocked"]) and field.get("enabled") is not False and not feeds_amounts(field)
+    impact["offer_switch_off"] = (bool(impact["blocked"]) and field.get("enabled") is not False
+                                  and not feeds_amounts(field, _items(slug, "field")))
     if rejected:
         impact["also_deleted"].append(f"{_plural(len(rejected), 'rejected rule')} on this field: "
                                       f"{_quoted(r.get('name') or r['id'] for r in rejected)}.")
@@ -319,7 +326,7 @@ def _impact_invoice_type(slug: str, item_id: str) -> dict:
     invoice_type = _find(slug, "invoice_type", item_id)
     parts = _type_parts(slug, item_id)
     impact = _base("invoice_type", item_id, invoice_type.get("name") or item_id, {"item": invoice_type} | parts)
-    used = sum(1 for stored in _results(slug) if stored and stored.get("type_id") == item_id)
+    used = _count(slug, lambda stored: stored.get("type_id") == item_id)
     if used:
         impact["blocked"].append(f"{_plural(used, 'checked invoice is', 'checked invoices are')} of this type.")
     impact["blocked"] += _unreadable(slug)

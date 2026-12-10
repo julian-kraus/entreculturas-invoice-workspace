@@ -14,7 +14,9 @@ import sys
 import zipfile
 from pathlib import Path
 
-from common import WorkspaceError, current_project, load_config, log, now_iso, print_json, project_dir, save_json
+from common import (
+    WorkspaceError, current_project, load_config, log, now_iso, print_json, project_dir, retired_ids, save_json,
+)
 from review_lock import review_lock
 from rules import CHECKS
 
@@ -91,7 +93,7 @@ def import_rules(slug: str, path: Path) -> dict:
             raise WorkspaceError("Add the required invoice types and fields before importing:\n- " + "\n- ".join(problems))
         rules = config["rules"]
         known = {fingerprint(r) for r in rules}
-        taken = {r["id"] for r in rules}
+        taken = {r["id"] for r in rules} | retired_ids(slug)
         added, skipped = [], 0
         for rule in payload["rules"]:
             key = fingerprint(rule)

@@ -82,10 +82,11 @@ def export_map(config: dict, type_id: str) -> dict[str, str]:
 AMOUNT_KEYS = ("total_local", "currency")
 
 
-def feeds_amounts(field: dict) -> bool:
-    """Whether the euro amounts are worked out from this field (its export column is the total or the currency)."""
-    key = field["export_key"] if "export_key" in field else DEFAULT_EXPORT_KEYS.get(field.get("name"))
-    return key in AMOUNT_KEYS
+def feeds_amounts(field: dict, fields: list[dict]) -> bool:
+    """Whether the euro amounts are worked out from this field: it fills the total or currency export column."""
+    on = [dict(f, enabled=True) if f is field else f for f in fields]
+    mapping = export_map({"fields": on}, field.get("type_id"))
+    return any(mapping.get(key) == field.get("name") for key in AMOUNT_KEYS)
 
 
 def validate_fields(fields: list[dict]) -> None:
@@ -96,7 +97,7 @@ def validate_fields(fields: list[dict]) -> None:
         name = field.get("label") or field.get("name")
         if "enabled" in field and not isinstance(field["enabled"], bool):
             raise WorkspaceError(f"Choose whether '{name}' is in use.")
-        if field.get("enabled") is False and feeds_amounts(field):
+        if field.get("enabled") is False and feeds_amounts(field, fields):
             raise WorkspaceError(f"'{name}' is used for the amounts in euros, so it can't be switched off. "
                                  "Set \"Use in export as\" to \"Not used in export\" first if it isn't needed.")
         key = field.get("export_key")

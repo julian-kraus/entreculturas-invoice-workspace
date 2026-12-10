@@ -28,7 +28,9 @@ import sys
 from pathlib import Path
 
 from review_lock import review_lock
-from common import WorkspaceError, current_project, load_config, load_json, log, now_iso, print_json, project_dir, save_json
+from common import (
+    WorkspaceError, current_project, load_config, load_json, log, now_iso, print_json, project_dir, retired_ids, save_json,
+)
 
 CHECKS = {"visual", "required", "regex", "range", "enum", "date_in_period"}
 
@@ -44,7 +46,7 @@ def _propose(slug: str, drafts: list[dict], *, skipped: list[dict] | None = None
     fields = {(f["type_id"], f["name"]) for f in config["fields"]}
     path = project_dir(slug) / "rules.json"
     rules = load_json(path, [])
-    taken = {r["id"] for r in rules}
+    taken = {r["id"] for r in rules} | retired_ids(slug)
     added, problems = [], []
     for index, draft in enumerate(drafts, start=1):
         label = f"Rule {index} ({draft.get('name', 'no name')})"

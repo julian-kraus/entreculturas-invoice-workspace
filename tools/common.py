@@ -242,6 +242,27 @@ def describe_changes(before, after) -> dict:
     return {"changed": changes}
 
 
+RETIRED_ACTIONS = ("rule deleted", "field deleted", "invoice type deleted", "tip deleted")
+
+
+def retired_ids(slug: str) -> set[str]:
+    """Ids of deleted setup items. New items never reuse them, so old reviews and History stay unambiguous."""
+    path = project_dir(slug) / "history.jsonl"
+    retired = set()
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict) or entry.get("action") not in RETIRED_ACTIONS:
+            continue
+        detail = entry.get("detail") or {}
+        items = [detail.get("before")] + [i for group in (detail.get("also_deleted") or {}).values()
+                                          if isinstance(group, list) for i in group]
+        retired.update(i["id"] for i in items if isinstance(i, dict) and isinstance(i.get("id"), str))
+    return retired
+
+
 def read_history(slug: str, limit: int = 200) -> list[dict]:
     path = project_dir(slug) / "history.jsonl"
     if not path.exists():

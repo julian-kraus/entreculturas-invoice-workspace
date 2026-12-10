@@ -966,3 +966,67 @@ def test_deleting_a_duplicate_says_the_other_copy_still_shows_the_warning(demo, 
     check("receipt-b")
     impact = deletion.impact(demo, "invoice", "receipt-a")  # receipt-b, checked later, warns about receipt-a
     assert any("same invoice number" in text for text in impact["kept"])
+
+
+# -- audit round 2 -----------------------------------------------------------------------
+
+def test_a_new_rule_never_reuses_a_deleted_rule_id(demo):
+    import rules as rule_tool
+    common.save_json(config_file("rules"), RULES + [PROPOSED_RULE | {"id": "P001"}])
+    remove("rule", "P001")
+    draft = {k: PROPOSED_RULE[k] for k in ("type_id", "name", "check", "field", "severity", "source")}
+    rule_tool.propose(demo, [draft | {"name": "Another rule", "description": "Invented.", "hint": "Top right."}])
+    assert "P001" not in ids("rules")
+
+
+def test_a_tip_saved_after_a_deletion_gets_its_own_id(demo):
+    common.save_json(config_file("learnings"), LEARNINGS + [{"id": "L003", "text": "Third tip.", "type_id": "DOC",
+                                                              "active": True}])
+    remove("tip", "L002")
+    check()
+    review("draft", learning="The reference is under the logo.")
+    tip_ids = ids("learnings")
+    assert len(tip_ids) == len(set(tip_ids)) == 3 and "L002" not in tip_ids
+
+
+def test_field_read_without_a_value_is_still_in_use(demo):
+    check()
+    path = common.result_path(demo, "receipt-a")
+    stored = common.load_json(path)
+    stored["fields"]["internal_note"] = {"value": None, "status": "not_found"}
+    common.save_json(path, stored)
+    impact = deletion.impact(demo, "field", "F_NOTE")
+    assert impact["blocked"] and impact["offer_switch_off"] is True
+
+
+def test_rule_decision_survives_switching_off_and_on_across_several_saves(demo, api):
+    check(stamp="fail")
+    review("draft", rules={"R_STAMP": "passed"}, rule_reasons={"R_STAMP": "The stamp is on the back."})
+    switch_rule(api, "R_STAMP", False)
+    review("draft", fields={"reference": "REF-8"}, rules={})
+    switch_rule(api, "R_STAMP", True)
+    saved = review("draft", fields={"reference": "REF-9"}, rules={})
+    finding = next(f for f in saved["rule_results"] if f["rule_id"] == "R_STAMP")
+    assert finding["outcome"] == "passed" and finding["review_reason"] == "The stamp is on the back."
+
+
+def test_a_waiting_recheck_is_not_counted_twice(demo):
+    check()
+    review("confirmed")
+    results.save(SLUG, "receipt-a", reading(reference="REF-9"), intent="recheck",
+                 expected_revision=revision())  # waits to be compared
+    assert "1 checked invoice is" in " ".join(deletion.impact(demo, "invoice_type", "DOC")["blocked"])
+
+
+def test_rule_deletion_with_an_unreadable_result_asks_for_the_checkbox(demo):
+    (base_dir() / "results" / "broken.json").write_text("{not json", encoding="utf-8")
+    assert deletion.impact(demo, "rule", "R_STAMP")["needs_checkbox"] is True
+
+
+def test_setup_import_checks_in_use_flags(workspace):
+    for bad in ({"id": "F_TOT", "enabled": False}, {"id": "F_NOTE", "enabled": "no"}):
+        fields = [f | bad if f["id"] == bad["id"] else f for f in FIELDS]
+        setup = {"format": SETUP_FORMAT, "project": {"name": "Antiguo"}, "invoice_types": INVOICE_TYPES,
+                 "fields": fields, "rules": RULES, "learnings": LEARNINGS}
+        with pytest.raises(common.WorkspaceError):
+            project.import_setup("Importado Ejemplo", setup)

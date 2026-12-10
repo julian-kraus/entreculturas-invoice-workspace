@@ -19,7 +19,7 @@ from common import (
     WorkspaceError, current_project, existing_project, invoice_files, list_projects, load_config,
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
-from expenses import active_fields, switched_off
+from expenses import active_fields, switched_off, validate_fields
 from export import default_layout, load_layouts, validate_layouts
 
 
@@ -164,6 +164,7 @@ def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
         if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
             raise WorkspaceError(f"Every entry in '{key}' needs its own id.")
         config[key] = rows
+    validate_fields(config["fields"])
     try:
         config["exports"] = validate_layouts(setup["exports"]) if "exports" in setup else [default_layout()]
     except WorkspaceError as error:

@@ -33,10 +33,10 @@ from pathlib import Path
 from uuid import uuid4
 
 
-from checks import DUPLICATE_RULE, RULE_OUTCOMES, checked_result, final_fields, record_for_display
+from checks import DUPLICATE_RULE, RULE_OUTCOMES, applicable_rules, checked_result, final_fields, record_for_display
 from common import (
     WorkspaceError, ambiguous_invoice_ids, current_project, invoice_display_name, invoice_path, load_config, load_json, log, now_iso, print_json,
-    project_dir, rel, result_path, save_json,
+    project_dir, rel, result_path, retired_ids, save_json,
 )
 from expenses import (
     check_result_split, detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines,
@@ -182,7 +182,11 @@ def reconcile_effects(slug: str, invoice_id: str) -> None:
             file = project_dir(slug) / "learnings.json"
             learnings = load_json(file, [])
             if not any(item.get("operation_id") == op_id for item in learnings):
-                learnings.append({"id": f"L{len(learnings) + 1:03d}", "text": effect["tip"],
+                taken = {item.get("id") for item in learnings} | retired_ids(slug)
+                number = len(learnings) + 1
+                while f"L{number:03d}" in taken:
+                    number += 1
+                learnings.append({"id": f"L{number:03d}", "text": effect["tip"],
                                   "type_id": effect["type_id"], "source_invoice": invoice_id,
                                   "created": effect["at"], "active": True, "operation_id": op_id})
                 save_json(file, learnings)
@@ -395,6 +399,13 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             if ({automatic, decision} == {"passed", "failed"} and not reasons.get(key)
                     and (previous_decisions.get(key) != decision or (previous_review.get("rule_reasons") or {}).get(key))):
                 raise WorkspaceError(f"Explain why you changed the decision for {findings[key].get('name', key)}.")
+        # Rules that exist but had no finding on screen (switched off, or on a switched-off field) keep the
+        # earlier decision, reason and location, so they come back with the rule. Rules that came back
+        # since the last save had no finding on screen either.
+        applicable = {r.get("id") for r in applicable_rules(result, config)}
+        unseen = ({r.get("id") for r in config["rules"]} - applicable) | (applicable - known_rules)
+        earlier_rules = {k: v for k, v in (previous_review.get("rules") or {}).items() if k in unseen}
+        earlier_reasons = {k: v for k, v in (previous_review.get("rule_reasons") or {}).items() if k in unseen}
         evidence = body.get("evidence", previous_review.get("evidence", {}))
         if not isinstance(evidence, dict) or set(evidence) - {"fields", "rules"}:
             raise WorkspaceError("Evidence locations must be grouped by field or rule.")
@@ -420,23 +431,25 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         old_review = previous.get("review") or {}
         expense = _expense_review(body, old_review)
         who = body.get("by") or "staff"
+        decisions = earlier_rules | {k: v for k, v in decisions.items() if k not in unseen}
+        reasons = earlier_reasons | {k: v for k, v in reasons.items() if k not in unseen}
+        earlier_locations = {k: v for k, v in ((previous_review.get("evidence") or {}).get("rules") or {}).items()
+                             if k in unseen}
+        if earlier_locations:
+            evidence = evidence | {"rules": earlier_locations | {k: v for k, v in (evidence.get("rules") or {}).items()
+                                                                 if k not in unseen}}
         result["review"] = {"fields": corrections, "rules": decisions, "rule_reasons": reasons, "status": status,
                             "by": who, "at": now_iso(), "note": body.get("note", ""), "evidence": evidence} | expense
         check_result_split(result, config)
         result = checked_result(slug, result)
-        # Decisions on deleted rules go. Rules that still exist but don't apply now (switched off, or on a
-        # switched-off field) keep the earlier decision, reason and location for when they come back.
-        current = {o["rule_id"] for o in result.get("rule_results", [])}
-        resting = {r.get("id") for r in config["rules"]} - current
+        # Decisions, reasons and locations for deleted rules go.
+        existing = {r.get("id") for r in config["rules"]}
         saved_review = result["review"]
-        for key, earlier in (("rules", previous_review.get("rules")), ("rule_reasons", previous_review.get("rule_reasons"))):
-            saved_review[key] = ({k: v for k, v in (earlier or {}).items() if k in resting}
-                                 | {k: v for k, v in saved_review[key].items() if k in current})
+        saved_review["rules"] = {k: v for k, v in saved_review["rules"].items() if k in existing}
+        saved_review["rule_reasons"] = {k: v for k, v in saved_review["rule_reasons"].items() if k in existing}
         if isinstance(saved_review["evidence"].get("rules"), dict):
-            earlier = (previous_review.get("evidence") or {}).get("rules") or {}
             saved_review["evidence"] = saved_review["evidence"] | {
-                "rules": {k: v for k, v in earlier.items() if k in resting}
-                | {k: v for k, v in saved_review["evidence"]["rules"].items() if k in current}}
+                "rules": {k: v for k, v in saved_review["evidence"]["rules"].items() if k in existing}}
         decisions, reasons = saved_review["rules"], saved_review["rule_reasons"]
         staged = is_confirmed(previous) and status == "draft"
         tip = (body.get("learning") or "").strip()

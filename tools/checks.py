@@ -168,16 +168,22 @@ def reviewed_findings(result: dict, findings: list[dict]) -> list[dict]:
     return reviewed
 
 
+def applicable_rules(result: dict, config: dict) -> list[dict]:
+    """Confirmed rules in use for the result's type. A rule on a switched-off field is not applied either."""
+    from expenses import switched_off  # expenses reads corrected values from this module
+    off = switched_off(config, result.get("type_id"))
+    return [r for r in config["rules"]
+            if r.get("status") == "confirmed" and r.get("enabled", True)
+            and r.get("type_id") in (result.get("type_id"), "ALL")
+            and not (r.get("field") and r.get("field") in off)]
+
+
 def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> dict:
     from expenses import switched_off  # expenses reads corrected values from this module
     off = switched_off(config, result.get("type_id"))
     fields = {name: field for name, field in final_fields(result).items() if name not in off}
     project = config["project"]
-    # A rule on a switched-off field is not applied, like a switched-off rule.
-    rules = [r for r in config["rules"]
-             if r.get("status") == "confirmed" and r.get("enabled", True)
-             and r.get("type_id") in (result.get("type_id"), "ALL")
-             and not (r.get("field") and r.get("field") in off)]
+    rules = applicable_rules(result, config)
     outcomes = [apply_rule(rule, result, fields, project) for rule in rules]
     number = _field_value(fields, "invoice_number")
     others = duplicates.get(plain(number), []) if number else []
