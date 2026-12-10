@@ -161,7 +161,7 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
         impact["also_deleted"].append("Earlier confirmed reviews kept for reference.")
     if (result_file.parent / "marked" / item_id).exists():
         impact["also_deleted"].append("The marked PDF.")
-    impact["kept"] = ["History keeps a note that it was deleted, without the values read from it.",
+    impact["kept"] = ["Its file name and status in History, but not the values read from it.",
                       "Reports and tables you already downloaded don't change."]
     impact["needs_checkbox"] = review.get("status") == "confirmed"
     return impact

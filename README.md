@@ -45,6 +45,8 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 | Share one invoice's results | Invoice → Export or Settings → Export | Download the marked PDF or CSV, or copy the findings and extracted values as text. These actions use the saved results while your unsaved review edits stay open. |
 | Update the spreadsheet register | Settings → Export | Download the project workbook, or choose a reviewed invoice and copy its confirmed spreadsheet row. |
 | Fill in the funder's justification sheet | Settings → Funder sheet | Choose or build a layout with the columns of the funder's sheet in their order, choose the invoices (all confirmed, a filter by type and date, or those ticked in the invoice list with **Export selected**), then **Copy table** or **Copy rows only** and paste into the sheet. Numbers use a decimal comma and dates dd/mm/yyyy. Only invoices with a confirmed review are exported; the preview says how many were left out. **Download Excel** and **Download CSV** use the saved layout. |
+| Remove something added by mistake | Invoice review, Project setup | **Delete invoice** in an invoice's header, or **Delete** on a rule, invoice type, field, tip or guideline. The dialog lists what else goes and what stays; bigger deletions ask you to tick a box first. Invoices and guidelines are removed from the folder and can be added again. History records every deletion; for an invoice it keeps the file name and status, never the values read from it. An item that checked invoices or rules still use can't be deleted: switch it off instead. |
+| Stop using a rule, invoice type, field or tip | Project setup | Untick **In use** and save, or choose **Switch it off instead** when a deletion isn't possible. Switched-off items move to the end of the list, marked **Off**; **Switch on** brings them back. A switched-off field is not read, checked or exported, and values already saved come back when you switch it on. |
 | Share pilot feedback | Settings → Export | Open **Select history entries**, choose the entries to include, then download them as a text file. Expand **Details** to inspect each entry. |
 
 ## Setting up a project
@@ -64,6 +66,7 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 ## What changes are safe
 
 - Edit rules, descriptions, tips and project details on the page. **Settings → History** shows the changes with before and after values.
+- Delete items on the page only. **Save changes** never removes an item; **Delete** checks first that nothing still needs it. The assistant doesn't delete.
 - How the tools or the page work: ask the assistant, who explains the change first.
 
 ## For maintainers
