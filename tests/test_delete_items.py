@@ -807,6 +807,10 @@ def test_switched_off_field_is_not_asked_for(demo, api):
 
 
 def test_rules_on_a_switched_off_field_are_not_applied(demo, api):
+    assert "R_TOT" in [rule["id"] for rule in project.show(demo)["confirmed_rules"]]
+    switch_field(api, "F_TOT", False)
+    assert "R_TOT" not in [rule["id"] for rule in project.show(demo)["confirmed_rules"]]
+    switch_field(api, "F_TOT", True)
     check()
     assert "R_TOT" in [finding["rule_id"] for finding in results.detail_state(demo, "receipt-a")["result"]["rule_results"]]
     switch_field(api, "F_TOT", False)

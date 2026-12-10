@@ -19,7 +19,7 @@ from common import (
     WorkspaceError, current_project, existing_project, invoice_files, list_projects, load_config,
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
-from expenses import active_fields
+from expenses import active_fields, switched_off
 from export import default_layout, load_layouts, validate_layouts
 
 
@@ -51,6 +51,8 @@ def show(slug: str) -> dict:
         {k: r.get(k) for k in ("id", "type_id", "name", "check", "field", "value", "severity", "description", "hint")}
         for r in config["rules"]
         if r.get("status") == "confirmed" and r.get("enabled", True)
+        # Rules on a switched-off field are not applied, so don't ask for them either.
+        and not (r.get("field") and r.get("field") in switched_off(config, r.get("type_id")))
     ]
     learnings = [l for l in config["learnings"] if l.get("active", True)]
     return {
