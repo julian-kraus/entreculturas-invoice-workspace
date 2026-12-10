@@ -15,6 +15,7 @@ from openpyxl.utils import get_column_letter
 
 from checks import final_fields, record_for_display
 from common import WorkspaceError, current_project, load_config, load_json, log, print_json, project_dir, rel
+from expenses import visible_fields
 
 FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", "no applicable rules": "FBEBC8"}
 
@@ -43,7 +44,7 @@ REGISTER_COLUMNS = [
 
 def register_row(result: dict, config: dict) -> list:
     """Map explicit extracted values into the team's register columns."""
-    fields = final_fields(result)
+    fields = visible_fields(result, config)
     labels = {f["name"]: f.get("label", "") for f in config["fields"]
               if f.get("type_id") == result.get("type_id")}
 
@@ -100,7 +101,7 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
         "fields": [
             {"id": name, "name": labels.get(name) or name, "value": field.get("value"),
              "status": field.get("status"), "corrected": field.get("corrected", False)}
-            for name, field in final_fields(result).items()
+            for name, field in visible_fields(result, config).items()
         ],
     }
 
@@ -122,7 +123,7 @@ def build(slug: str, who: str = "assistant") -> str:
     fields_sheet = book.create_sheet("Fields")
     fields_sheet.append(["Invoice", "Field", "Value", "Status", "Corrected by reviewer"])
     for result in results:
-        fields = final_fields(result)
+        fields = visible_fields(result, config)
         summary.append(summary_row(result, type_names))
         register.append(register_row(result, config))
         fill = FILLS.get(result.get("status"))

@@ -40,7 +40,7 @@ from common import (
 )
 from expenses import (
     check_result_split, detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines,
-    serialize,
+    serialize, switched_off,
 )
 from marks import draw
 from pages import render
@@ -365,6 +365,10 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         config = load_config(slug)
         known_fields = {f["name"] for f in effective_fields(config, result.get("type_id"))}
         corrections = {k: v for k, v in (body.get("fields") or {}).items() if k in known_fields}
+        # The page doesn't show switched-off fields; keep their earlier corrections for when they come back.
+        hidden = switched_off(config, result.get("type_id"))
+        previous_corrections = (result.get("review") or {}).get("fields") or {}
+        corrections |= {k: v for k, v in previous_corrections.items() if k in hidden and k not in corrections}
         known_rules = {o["rule_id"] for o in result.get("rule_results", [])}
         known_rules.discard(DUPLICATE_RULE)
         decisions = body.get("rules", {})
@@ -394,6 +398,10 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         evidence = body.get("evidence", previous_review.get("evidence", {}))
         if not isinstance(evidence, dict) or set(evidence) - {"fields", "rules"}:
             raise WorkspaceError("Evidence locations must be grouped by field or rule.")
+        kept_locations = {k: v for k, v in ((previous_review.get("evidence") or {}).get("fields") or {}).items()
+                          if k in hidden}
+        if kept_locations and isinstance(evidence.get("fields", {}), dict):
+            evidence = evidence | {"fields": kept_locations | evidence.get("fields", {})}
         for group, known in (("fields", known_fields), ("rules", known_rules)):
             locations = evidence.get(group, {})
             if not isinstance(locations, dict):
@@ -416,6 +424,15 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
                             "by": who, "at": now_iso(), "note": body.get("note", ""), "evidence": evidence} | expense
         check_result_split(result, config)
         result = checked_result(slug, result)
+        # Decisions, reasons and locations of rules that no longer apply (deleted or switched off) go.
+        current = {o["rule_id"] for o in result.get("rule_results", [])}
+        saved_review = result["review"]
+        saved_review["rules"] = {k: v for k, v in saved_review["rules"].items() if k in current}
+        saved_review["rule_reasons"] = {k: v for k, v in saved_review["rule_reasons"].items() if k in current}
+        if isinstance(saved_review["evidence"].get("rules"), dict):
+            saved_review["evidence"] = saved_review["evidence"] | {
+                "rules": {k: v for k, v in saved_review["evidence"]["rules"].items() if k in current}}
+        decisions, reasons = saved_review["rules"], saved_review["rule_reasons"]
         staged = is_confirmed(previous) and status == "draft"
         tip = (body.get("learning") or "").strip()
         effect = {

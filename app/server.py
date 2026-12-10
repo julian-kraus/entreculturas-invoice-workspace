@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import results as result_store  # noqa: E402
+import deletion  # noqa: E402
 import detect_rules  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
@@ -414,9 +415,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path == "/api/rule-detection/status")
+        slug = self.scoped_project(required=path.startswith(invoice_export)
+                                   or path in ("/api/rule-detection/status", "/api/delete/impact"))
         if path == "/api/rule-detection/status":
             return self.send_json(detect_rules.status(slug))
+        if path == "/api/delete/impact":
+            kind, item_id = (query.get(key) or [None] for key in ("kind", "id"))
+            if len(kind) != 1 or len(item_id) != 1:
+                raise WorkspaceError("Choose one item to delete.")
+            with SETUP_WRITE_LOCK:
+                return self.send_json(deletion.impact(slug, kind[0], item_id[0]))
         if path == "/api/config":
             with SETUP_WRITE_LOCK:
                 config = load_config(slug)
@@ -537,6 +545,11 @@ class Handler(BaseHTTPRequestHandler):
             set_current_project(slug)
             return self.send_json({"current": slug})
         slug = self.scoped_project(required=True)
+        if path == "/api/delete":
+            with SETUP_WRITE_LOCK:
+                return self.send_json(deletion.delete(slug, body.get("kind"), body.get("id"),
+                                                      expected=body.get("expected"), confirmed=body.get("confirmed"),
+                                                      who=body.get("by") or "staff"))
         if path == "/api/inbox/decide":
             with SETUP_WRITE_LOCK, review_lock(slug):
                 decisions = decide_inbox(slug, body)
@@ -617,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
         file = project_dir(slug) / filename
         with SETUP_WRITE_LOCK, review_lock(slug):
             before = load_json(file, [] if kind is list else {})
+            if kind is list and {i.get("id") for i in before if isinstance(i, dict)} - set(ids):
+                raise WorkspaceError("Saving can't remove items. Use Delete on the item instead.")
             if "expected" in body and before != body["expected"]:
                 raise WorkspaceError("Someone changed this setup. Reopen Project setup to review the latest version.")
             save_json(file, value)

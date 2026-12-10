@@ -45,9 +45,26 @@ def effective_fields(config: dict, type_id: str) -> list[dict]:
     return own + [{"type_id": type_id, "standard": True} | f for f in STANDARD_FIELDS if f["name"] not in names]
 
 
+def switched_off(config: dict, type_id: str | None) -> set[str]:
+    """Names of the type's fields that staff switched off. Their saved values stay in the results."""
+    return {f.get("name") for f in config["fields"] if f.get("type_id") == type_id and f.get("enabled") is False}
+
+
+def active_fields(config: dict, type_id: str) -> list[dict]:
+    """The fields to read, show, check and export for a type: effective fields that are switched on."""
+    off = switched_off(config, type_id)
+    return [f for f in effective_fields(config, type_id) if f.get("name") not in off]
+
+
+def visible_fields(result: dict, config: dict) -> dict[str, dict]:
+    """The reviewed values without the fields that are switched off."""
+    off = switched_off(config, result.get("type_id"))
+    return {name: field for name, field in final_fields(result).items() if name not in off}
+
+
 def export_map(config: dict, type_id: str) -> dict[str, str]:
     """{export_key: field name} for one invoice type."""
-    fields = effective_fields(config, type_id)
+    fields = active_fields(config, type_id)
     mapping: dict[str, str] = {}
     for field in fields:
         key = field.get("export_key")
