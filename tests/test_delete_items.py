@@ -1314,3 +1314,57 @@ def test_shared_rule_blocks_removal_of_its_field_and_type(demo):
         with pytest.raises(common.WorkspaceError):
             deletion.delete(demo, kind, item_id, expected=impact["expected"], confirmed=True)
     assert "SHARED" in ids("rules")
+
+
+@pytest.mark.parametrize("where", ["supplier", "review", "candidate"] )
+def test_field_in_supplier_reading_or_correction_cannot_be_deleted(demo, where):
+    check()
+    path = common.result_path(demo, "receipt-a")
+    stored = common.load_json(path)
+    reading = stored
+    if where == "candidate":
+        reading = {"type_id": "DOC", "supplier_invoices": [{"fields": {"internal_note": {"value": "x"}}}]}
+        stored["pending_recheck"] = {"result": reading}
+    elif where == "supplier":
+        reading["supplier_invoices"] = [{"fields": {"internal_note": {"value": "x"}}}]
+    else:
+        reading.setdefault("review", {})["supplier_fields"] = {"0": {"internal_note": "x"}}
+    common.save_json(path, stored)
+    impact = deletion.impact(demo, "field", "F_NOTE")
+    assert impact["blocked"]
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "field", "F_NOTE", expected=impact["expected"], confirmed=True)
+
+
+def test_supplier_fields_hide_and_reappear_without_renumbering(demo):
+    import report
+    result = {"type_id": "DOC", "fields": {"reference": {"value": "A", "page": 1, "box": [0.1, 0.1, 0.2, 0.2]}},
+              "supplier_invoices": [{"fields": {"reference": {"value": "B", "page": 1, "box": [0.3, 0.3, 0.4, 0.4]},
+                                                 "supplier": {"value": "C", "page": 1, "box": [0.5, 0.5, 0.6, 0.6]}}}],
+              "rule_results": []}
+    result["published_marks"] = server.marks_for(result)
+    assert [mark["number"] for mark in result["published_marks"]] == [1, 2, 3]
+    path = common.project_dir(demo) / "fields.json"
+    fields = common.load_json(path)
+    next(field for field in fields if field["name"] == "reference")["enabled"] = False
+    common.save_json(path, fields)
+    assert [mark["number"] for mark in server.visible_marks(demo, result)] == [3]
+    assert "supplier_invoice_1.reference" not in [f["id"] for f in report.invoice_results(demo, "receipt-a", result)["fields"]]
+    next(field for field in fields if field["name"] == "reference")["enabled"] = True
+    common.save_json(path, fields)
+    assert [mark["number"] for mark in server.visible_marks(demo, result)] == [1, 2, 3]
+    assert "supplier_invoice_1.reference" in [f["id"] for f in report.invoice_results(demo, "receipt-a", result)["fields"]]
+
+
+def test_field_deletion_rechecks_supplier_readings_after_impact(demo):
+    check()
+    impact = deletion.impact(demo, "field", "F_NOTE")
+    assert not impact["blocked"]
+    path = common.result_path(demo, "receipt-a")
+    stored = common.load_json(path)
+    stored["pending_recheck"] = {"result": {"type_id": "DOC", "supplier_invoices": [
+        {"fields": {"internal_note": {"value": "new"}}}]}}
+    common.save_json(path, stored)
+    with pytest.raises(common.WorkspaceError):
+        deletion.delete(demo, "field", "F_NOTE", expected=impact["expected"], confirmed=True)
+    assert item("fields", "F_NOTE")

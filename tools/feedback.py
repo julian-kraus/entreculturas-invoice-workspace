@@ -406,6 +406,9 @@ def _sanitize_tables(tables, codes):
                                 ("learning_id", "tip")):
                 if field in row:
                     row[field] = codes.identifier(kind, row[field])
+            if "type_ids" in row:
+                row["type_ids"] = [codes.identifier("type", value) for value in row["type_ids"]
+                                   if isinstance(value, str) and value] if isinstance(row["type_ids"], list) else []
             if "item_id" in row:
                 row["item_id"] = codes.identifier(
                     "field" if row.get("item") == "field" else "rule", row["item_id"])
@@ -440,7 +443,8 @@ def build(slug: str) -> dict:
     proposal_rows, basis_rows = _proposal_tables(slug, config, codes)
     tables = {
         "invoices": invoices, "field_reviews": field_rows, "rule_reviews": rule_rows,
-        "rules": [{"rule_id": r.get("id"), "type_id": r.get("type_id"), "rule": None,
+        "rules": [{"rule_id": r.get("id"), "type_id": r.get("type_id"),
+                   "type_ids": r.get("type_ids") or ([r["type_id"]] if r.get("type_id") else []), "rule": None,
                    "status": r.get("status"), "enabled": r.get("enabled", True),
                    "proposed_by": (_who(r["proposed_by"]) if r["proposed_by"] in ("assistant", "staff")
                                    else str(r["proposed_by"])) if r.get("proposed_by") else None,

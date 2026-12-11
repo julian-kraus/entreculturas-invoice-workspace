@@ -301,7 +301,9 @@ def _impact_field(slug: str, item_id: str) -> dict:
     name = field.get("name")
     # A reading that lists the field, even without a value, needs it to stay defined for the type.
     used = _count(slug, lambda stored: stored.get("type_id") == field.get("type_id") and (
-        name in (stored.get("fields") or {}) or name in ((stored.get("review") or {}).get("fields") or {})))
+        name in (stored.get("fields") or {}) or name in ((stored.get("review") or {}).get("fields") or {})
+        or any(name in (supplier.get("fields") or {}) for supplier in (stored.get("supplier_invoices") or []) if isinstance(supplier, dict))
+        or any(name in fields for fields in (((stored.get("review") or {}).get("supplier_fields") or {}).values()) if isinstance(fields, dict))))
     if used:
         impact["blocked"].append(f"{_plural(used, 'checked invoice was', 'checked invoices were')} read with this field.")
     impact["blocked"] += _unreadable(slug)

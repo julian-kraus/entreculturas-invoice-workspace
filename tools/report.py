@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 
 from checks import final_fields, record_for_display
 from common import WorkspaceError, current_project, load_config, load_json, log, print_json, project_dir, rel
-from expenses import visible_fields
+from expenses import switched_off, visible_fields
 
 FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", "no applicable rules": "FBEBC8"}
 
@@ -93,6 +93,7 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
          "value": field.get("value"), "status": field.get("status"), "corrected": field.get("corrected", False)}
         for index, supplier in enumerate(final_supplier_invoices(result), 1)
         for name, field in supplier.get("fields", {}).items()
+        if name not in switched_off(config, type_id)
     ]
     return {
         "project": slug, "project_name": config["project"].get("name") or slug,
@@ -155,6 +156,8 @@ def _build(slug: str, who: str = "assistant") -> str:
                                  "yes" if field.get("corrected") else ""])
         for index, supplier in enumerate(final_supplier_invoices(result), 1):
             for name, field in supplier.get("fields", {}).items():
+                if name in switched_off(config, result.get("type_id")):
+                    continue
                 suppliers_sheet.append([result.get("invoice"), index, supplier.get("page"), name,
                                         field.get("value"), field.get("status"),
                                         "yes" if field.get("corrected") else ""])

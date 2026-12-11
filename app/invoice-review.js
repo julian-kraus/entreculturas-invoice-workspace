@@ -769,9 +769,11 @@ function fieldsTable(result, marks, pages, readOnly = false) {
       if (rule.document_scope === "supplier_invoice" && rule.field) supplierNames.add(rule.field);
     }
     const supplierValues = new Map(
-      [...byName.values()].filter(field => supplierNames.has(field.name)).map(field => [field.name, supplier.fields?.[field.name] || {}])
+      [...byName.values()].filter(field => field.enabled !== false && supplierNames.has(field.name)).map(field => [field.name, supplier.fields?.[field.name] || {}])
     );
-    for (const [name, read] of Object.entries(supplier.fields || {})) supplierValues.set(name, read);
+    for (const [name, read] of Object.entries(supplier.fields || {})) {
+      if (byName.get(name)?.enabled !== false) supplierValues.set(name, read);
+    }
     const entries = [...supplierValues].map(([name, read]) => {
       const field = byName.get(name) || { name, label: name };
       const corrected = Object.hasOwn(corrections, name);

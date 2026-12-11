@@ -264,7 +264,7 @@ function feedbackExport(project) {
         "Invoices: type, check result and how many values and findings the reviewer changed.",
         "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
         "Rule reviews: what the assistant decided and the final decision.",
-        "Rules and tips: identifiers, statuses and who suggested them; tip text is omitted.",
+        "Rules and tips: coded identifiers, rule invoice types, statuses and who suggested them; tip text is omitted.",
         "Suggested changes: identifiers, decisions and correction categories.",
         "History: timestamps, roles and actions; free-form details are omitted.",
       ].map(text => el("li", { text })))),

@@ -7,6 +7,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -21,6 +22,16 @@ from pages import render
 
 COLORS = {"passed": (30, 125, 80), "failed": (190, 50, 40), "unclear": (200, 130, 20),
           "not_applicable": (82, 98, 109), "field": (40, 80, 170)}
+
+
+
+def mark_is_hidden(item: dict, hidden: set[str]) -> bool:
+    """Match both ordinary field marks and supplier-document field marks."""
+    if "rule_id" in item:
+        return False
+    label = item.get("label") or ""
+    supplier = re.fullmatch(r"supplier_invoice_[0-9]+\.(.+)", label)
+    return (supplier.group(1) if supplier else label) in hidden
 
 
 def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
@@ -59,7 +70,7 @@ def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
                 used.add((field["page"], tuple(field["box"])))
     for number, item in enumerate(items, start=1):
         item["number"] = number
-    return [item for item in items if "rule_id" in item or item["label"] not in hidden]
+    return [item for item in items if not mark_is_hidden(item, hidden)]
 
 
 def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:

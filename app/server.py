@@ -49,7 +49,7 @@ from export import (  # noqa: E402
 from expenses import (  # noqa: E402
     DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
 )
-from marks import marks_for  # noqa: E402
+from marks import mark_is_hidden, marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
 from proposals import decide as decide_proposal, feedback_summary, pending as pending_proposals  # noqa: E402
@@ -115,7 +115,7 @@ def visible_marks(slug: str, result: dict) -> list[dict]:
     published = result.get("published_marks")
     if not isinstance(published, list):
         return marks_for(result, hidden)
-    return [mark for mark in published if "rule_id" in mark or mark.get("label") not in hidden]
+    return [mark for mark in published if not mark_is_hidden(mark, hidden)]
 
 
 def page_images(slug: str, invoice_id: str, result: dict | None = None) -> tuple[list[str], str | None]:

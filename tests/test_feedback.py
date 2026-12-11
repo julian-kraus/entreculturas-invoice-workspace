@@ -43,7 +43,7 @@ TABLE_COLUMNS = {
                       "correction", "assistant_read_masked", "reviewer_entered_masked", "assistant_note"],
     "rule_reviews": ["invoice", "type_id", "rule_id", "rule", "check_method", "assistant_outcome", "final_outcome", "overridden",
                      "assistant_message", "reviewer_reason"],
-    "rules": ["rule_id", "type_id", "rule", "status", "enabled", "proposed_by", "source"],
+    "rules": ["rule_id", "type_id", "type_ids", "rule", "status", "enabled", "proposed_by", "source"],
     "learnings": ["learning_id", "type_id", "text", "active", "created"],
     "proposals": ["proposal_id", "kind", "target", "target_name", "changed", "before", "after", "staff_edited_to",
                   "reason", "status", "proposed_by", "created", "decided_at", "evidence_count", "basis_recorded"],
@@ -235,7 +235,7 @@ def test_document_has_format_eight_tables_and_flat_rows(ws):
             assert isinstance(row, dict)
             assert sorted(row) == sorted(columns), (table, sorted(row))
             for key, value in row.items():
-                assert isinstance(value, SCALARS), (table, key, value)
+                assert isinstance(value, SCALARS) or (table == "rules" and key == "type_ids" and isinstance(value, list) and all(isinstance(v, str) for v in value)), (table, key, value)
     assert json.loads(json.dumps(document)) == document
 
 
@@ -1039,3 +1039,14 @@ def test_untrusted_metadata_is_sanitized_and_ids_are_consistent(ws):
     assert tables["invoices"][0]["checked_at"] is None
     assert tables["invoices"][0]["rules_checked"] is None
     assert tables["history"][0]["action"] == "other"
+
+
+def test_feedback_preserves_pseudonymized_multi_type_scopes(ws):
+    slug = make_project("scoped")
+    path = common.project_dir(slug) / "rules.json"
+    rules = common.load_json(path)
+    rules[0]["type_ids"] = ["GASTO", "VIAJE"]
+    common.save_json(path, rules)
+    row = fb().build(slug)["tables"]["rules"][0]
+    assert row["type_ids"] == [fb()._Codes(slug).identifier("type", name) for name in ("GASTO", "VIAJE")]
+    assert "GASTO" not in str(row) and "VIAJE" not in str(row)
