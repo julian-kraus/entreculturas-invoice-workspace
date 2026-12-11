@@ -21,7 +21,7 @@ You need a signed-in Claude Code or Codex installation with access to a folder a
 2. Open it in your assistant: in Claude Code as a new project, in Codex as a new project (choose to trust the folder when asked).
 3. Paste this message:
 
-   > Please set up the invoice workspace from https://github.com/julian-kraus/entreculturas-invoice-workspace in this empty folder. Check my operating system and whether the folder is empty, download the repository, read its setup instructions, and install the tools in this folder. Check the installation, open the workspace, and briefly guide me through my first project. Ask before replacing files already here.
+   > Please set up the invoice workspace from https://github.com/julian-kraus/entreculturas-invoice-workspace in this empty folder. Check my operating system and whether the folder is empty, download the repository, read its setup instructions, and install the tools in this folder. Use the workspace's managed Python for scripts rather than assuming Python is installed. Check the installation, open the workspace, and briefly guide me through my first project. Ask before replacing files already here.
 
    The assistant can use Git or download the repository ZIP when Git is unavailable. It installs a local Python runtime and the packages, then checks them. Approve the steps your assistant asks about. If a download or command fails, give the error to the assistant so it can help; keep the folder until the problem is resolved.
 4. Start a new chat in the same folder, so the assistant picks up the workspace skills.

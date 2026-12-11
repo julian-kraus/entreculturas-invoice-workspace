@@ -9,6 +9,7 @@ This folder helps a non-technical team check invoices for grant justification. P
 
 - Use the skills in this repository: check-invoices, propose-rules, suggest-improvements, share-rules, add-files, switch-project, open-workspace, invoice-help. Follow their steps exactly.
 - Run tools from the repository root with `./.tools/uv run tools/<tool>.py`. They print JSON or a plain error explaining what to fix.
+- When a task needs a short Python script, run it with `./.tools/uv run --locked python`; a system `python` or `python3` may not be installed.
 - Pin the project for each task that reads or changes project data. Use `tools/project.py list` to resolve the requested project, or take the selected slug when none was named. Set `INVOICE_PROJECT` to that slug on every subsequent tool invocation for the task, including saves. On macOS/Linux, prefix each command with `INVOICE_PROJECT=<slug>`. In Windows PowerShell set `$env:INVOICE_PROJECT='<slug>'` in the same invocation. If the request, file and project conflict, clarify before saving.
 - Speak plainly. The people you help are not technical. Don't show JSON, file paths or commands unless they ask.
 - Keep invoice details in the chat to what the person needs. The invoices contain personal data.

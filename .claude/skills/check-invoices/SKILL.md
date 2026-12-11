@@ -9,6 +9,8 @@ effort: medium
 
 Work from the repository root. Run the commands as written. Every tool prints JSON or a plain error to fix.
 
+If you use Python to prepare scratch JSON or inspect outputs, invoke `./.tools/uv run --locked python`, not a system `python` or `python3`. The workspace installs its own runtime.
+
 To look at an image: in Claude Code, Read the PNG file. In Codex, open it with the image viewing tool.
 
 ## 1. Load the project
