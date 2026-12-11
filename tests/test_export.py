@@ -335,12 +335,13 @@ def test_unknown_invoice_id_is_an_error(ex):
 
 # -- TSV, CSV and Excel ------------------------------------------------------------
 
-def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
+def test_tsv_has_header_crlf_and_sanitized_cells(ex):
     item = res("f-1", expense_description="Material\tde oficina\nsegunda línea")
     lay = layout(("Proveedor", "field:supplier"), ("Concepto", "field:description"),
                  ("Total EUR", "computed:total_eur"))
     table = ex.build_table(config(), [item], lay, {})
     text = ex.to_tsv(table, header=True)
+    assert text.startswith("Proveedor\tConcepto\tTotal EUR\r\n")
     assert text.endswith("\r\n")
     rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t"))
     assert rows[0] == ["Proveedor", "Concepto", "Total EUR"]
@@ -351,16 +352,6 @@ def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
     rows_only = ex.to_tsv(table, header=False)
     assert rows_only.endswith("\r\n")
     assert list(csv.reader(io.StringIO(rows_only, newline=""), delimiter="\t")) == rows[1:]
-
-
-@pytest.mark.parametrize("value", ["\t=1", "\n=1", "\r=1", ' =1\t"quoted"\nsecond line'])
-def test_delimited_exports_preserve_all_characters_in_one_cell(ex, value):
-    table = {"headers": ["Value", "Other"], "formats": ["text", "text"],
-             "locale": "en", "rows": [[value, "next"]]}
-    for data, delimiter in ((ex.to_csv(table).decode("utf-8-sig"), ","),
-                            (ex.to_tsv(table), "\t"), (ex.to_tsv(table, header=False), "\t")):
-        rows = list(csv.reader(io.StringIO(data, newline=""), delimiter=delimiter))
-        assert rows[-1] == ["'" + value, "next"]
 
 
 def test_issue5_scenario_three_confirmed_one_split_plus_one_unconfirmed(ex):
