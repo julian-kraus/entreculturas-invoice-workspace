@@ -112,6 +112,12 @@ def project_dir(slug: str) -> Path:
 
 
 def invoice_files(slug: str) -> dict[str, Path]:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _invoice_files(slug)
+
+
+def _invoice_files(slug: str) -> dict[str, Path]:
     base = project_dir(slug)
     folder = base / "invoices"
     results = base / "results"
@@ -198,6 +204,12 @@ def work_dir(slug: str, invoice_id: str) -> Path:
 
 
 def load_config(slug: str) -> dict:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _load_config(slug)
+
+
+def _load_config(slug: str) -> dict:
     base = project_dir(slug)
     return {
         "project": load_json(base / "project.json", {}),
@@ -240,6 +252,43 @@ def describe_changes(before, after) -> dict:
                             "before": {k: a.get(k) for k in keys if a.get(k) != b.get(k)},
                             "after": {k: b.get(k) for k in keys if a.get(k) != b.get(k)}})
     return {"changed": changes}
+
+
+RETIRED_ACTIONS = ("rule deleted", "field deleted", "invoice type deleted", "tip deleted")
+
+
+def retired_ids(slug: str) -> set[str]:
+    """Ids of deleted setup items. New items never reuse them, so old reviews and History stay unambiguous."""
+    path = project_dir(slug) / "history.jsonl"
+    retired = set()
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict) or entry.get("action") not in RETIRED_ACTIONS:
+            continue
+        detail = entry.get("detail") or {}
+        items = [detail.get("before")] + [i for group in (detail.get("also_deleted") or {}).values()
+                                          if isinstance(group, list) for i in group]
+        retired.update(i["id"] for i in items if isinstance(i, dict) and isinstance(i.get("id"), str))
+    return retired
+
+
+def retired_invoice_ids(slug: str) -> set[str]:
+    """Keep deleted invoice identifiers reserved for existing proposal and review references."""
+    path = project_dir(slug) / "history.jsonl"
+    retired = set()
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(entry, dict) and entry.get("action") == "invoice deleted":
+            before = (entry.get("detail") or {}).get("before") or {}
+            if isinstance(before, dict) and isinstance(before.get("id"), str):
+                retired.add(before["id"])
+    return retired
 
 
 def read_history(slug: str, limit: int = 200) -> list[dict]:
