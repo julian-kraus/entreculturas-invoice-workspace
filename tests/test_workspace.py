@@ -146,6 +146,27 @@ def test_duplicate_invoice_numbers(project):
     assert "Invoice number used only once" in summary["failed"]
 
 
+@pytest.mark.parametrize("label,first,second,expected", [
+    ("Funds request number", "11878", "0011878", True),
+    ("Funds request number", "0000", "0", True),
+    ("Funds request number", "A-11878", "A-0011878", False),
+    ("Supplier invoice number", "11878", "0011878", False),
+])
+def test_duplicate_number_normalization_respects_field_meaning(project, label, first, second, expected):
+    folder = common.PROJECTS / project
+    fields = common.load_json(folder / "fields.json")
+    next(field for field in fields if field["name"] == "invoice_number")["label"] = label
+    common.save_json(folder / "fields.json", fields)
+    Image.new("RGB", (600, 800), "white").save(folder / "invoices" / "receipt-b.png")
+
+    results.save(project, "receipt-a", draft(number=first))
+    summary = results.save(project, "receipt-b", draft(number=second))
+
+    assert ("Invoice number used only once" in summary["failed"]) is expected
+    saved = common.load_json(common.result_path(project, "receipt-b"))
+    assert saved["fields"]["invoice_number"]["value"] == second
+
+
 def test_history_is_written(project):
     results.save(project, "receipt-a", draft())
     actions = [e["action"] for e in common.read_history(project)]
