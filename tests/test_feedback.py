@@ -36,10 +36,12 @@ FORMAT = "invoice-workspace-feedback/1"
 SETUP_FORMAT = "invoice-workspace-setup/1"
 TABLE_COLUMNS = {
     "invoices": ["invoice", "type_id", "checked_at", "assistant_check_status", "check_status", "review_status", "reviewed_at",
-                 "fields_read", "fields_corrected", "rules_checked", "rules_overridden"],
+                 "fields_read", "fields_corrected", "rules_checked", "rules_overridden", "assistant_questions",
+                 "assistant_summary"],
     "field_reviews": ["invoice", "type_id", "field_id", "field", "kind", "assistant_status", "corrected",
+                      "location_corrected",
                       "correction", "assistant_read_masked", "reviewer_entered_masked", "assistant_note"],
-    "rule_reviews": ["invoice", "type_id", "rule_id", "rule", "assistant_outcome", "final_outcome", "overridden",
+    "rule_reviews": ["invoice", "type_id", "rule_id", "rule", "check_method", "assistant_outcome", "final_outcome", "overridden",
                      "assistant_message", "reviewer_reason"],
     "rules": ["rule_id", "type_id", "rule", "status", "enabled", "proposed_by", "source"],
     "learnings": ["learning_id", "type_id", "text", "active", "created"],
@@ -47,10 +49,10 @@ TABLE_COLUMNS = {
                   "reason", "status", "proposed_by", "created", "decided_at", "evidence_count", "basis_recorded"],
     "proposal_basis": ["proposal_id", "invoice", "item", "item_id", "item_name", "about_target", "correction",
                        "assistant_read_masked", "reviewer_entered_masked", "assistant_outcome", "reviewer_outcome",
-                       "reason"],
+                       "assistant_note", "reviewer_reason"],
     "history": ["at", "who", "action", "invoice", "item", "before", "after"],
 }
-CLASSES = {"not corrected", "filled in", "cleared", "format only", "amount differs", "date differs", "text differs"}
+CLASSES = {"not read", "not corrected", "filled in", "cleared", "format only", "amount differs", "date differs", "text differs"}
 SCALARS = (str, int, float, bool, type(None))
 
 INV1, INV2, INV3, INV4 = "factura-ejemplo-1", "factura-ejemplo-2", "factura-ejemplo-3", "factura-ejemplo-4"
@@ -296,7 +298,7 @@ def test_masked_shapes_and_classes_in_field_reviews(ws):
     assert rows(document, "rule_reviews", invoice=c3) == []
     for row in document["tables"]["field_reviews"]:
         assert row["correction"] in CLASSES
-        assert row["corrected"] is (row["correction"] != "not corrected")
+        assert row["corrected"] is (row["correction"] not in ("not corrected", "not read"))
 
 
 # -- 3. texts kept as written, ids replaced by codes ------------------------------
@@ -595,7 +597,7 @@ def test_proposal_keeps_the_corrections_it_was_based_on(ws):
     rule_row = one(document, "proposal_basis", proposal_id=ids["p1"], item="rule", item_id="R3")
     assert rule_row["invoice"] == c1 and rule_row["correction"] is None
     assert (rule_row["assistant_outcome"], rule_row["reviewer_outcome"]) == ("failed", "passed")
-    assert c1 in rule_row["reason"] and INV1 not in rule_row["reason"]
+    assert c1 in rule_row["reviewer_reason"] and INV1 not in rule_row["reviewer_reason"]
     proposal_row = one(document, "proposals", proposal_id=ids["p1"])
     assert proposal_row["basis_recorded"] is True and proposal_row["evidence_count"] == 1
 
@@ -872,3 +874,46 @@ def test_basis_marks_the_corrections_about_the_changed_item(ws):
     document = feedback.build(slug)
     flags = {(r["item_id"], r["about_target"]) for r in rows(document, "proposal_basis", proposal_id=ids["p1"])}
     assert ("F_AMT", True) in flags and ("F_SUP", False) in flags
+
+
+# -- audit findings ---------------------------------------------------------------------------
+
+def test_audit_columns_for_assistant_output(ws):
+    feedback = fb()
+    slug = scenario()["slug"]
+    document = feedback.build(slug)
+    c1 = feedback.invoice_code(slug, INV1)
+    invoice = one(document, "invoices", invoice=c1)
+    assert (invoice["assistant_questions"], invoice["assistant_summary"]) == (0, "Expense receipt.")
+    standard = one(document, "field_reviews", invoice=c1, field_id="payment_method")
+    assert (standard["correction"], standard["corrected"]) == ("not read", False)
+    assert one(document, "field_reviews", invoice=c1, field_id="F_AMT")["location_corrected"] is False
+    assert one(document, "rule_reviews", invoice=c1, rule_id="R3")["check_method"] == "assistant judgement"
+    assert one(document, "rule_reviews", invoice=c1, rule_id="R1")["check_method"] == "calculated from fields"
+
+
+def test_about_target_is_worked_out_for_proposals_saved_without_it(ws):
+    feedback = fb()
+    ids = scenario()
+    slug = ids["slug"]
+    stored = common.load_json(proposals.path(slug))
+    for proposal in stored:
+        for item in proposal["basis"]["corrections"]:
+            item.pop("about_target", None)
+    common.save_json(proposals.path(slug), stored)
+    document = feedback.build(slug)
+    assert one(document, "proposal_basis", proposal_id=ids["p1"], item_id="F_AMT")["about_target"] is True
+    assert one(document, "proposal_basis", proposal_id=ids["p2"], item_id="R3")["about_target"] is True
+    assert one(document, "proposal_basis", proposal_id=ids["p1"], item_id="F_SUP")["about_target"] is False
+
+
+def test_rules_from_shared_files_keep_who_proposed_them(ws):
+    feedback = fb()
+    slug = make_project("demo")
+    base = common.project_dir(slug)
+    rules = common.load_json(base / "rules.json")
+    rules[0]["proposed_by"] = "shared rules"
+    rules[1]["proposed_by"] = "assistant"
+    common.save_json(base / "rules.json", rules)
+    table = {r["rule_id"]: r["proposed_by"] for r in feedback.build(slug)["tables"]["rules"]}
+    assert table == {"R1": "shared rules", "R2": "assistant", "R3": None}

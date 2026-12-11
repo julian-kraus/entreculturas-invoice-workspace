@@ -40,13 +40,20 @@ ABOUT = {
                "for a letter), and values without digits, such as names, have no shape. People are shown as staff "
                "or assistant. Reasons, notes, tips and proposal reasons are included as written.",
     "invoices": "One row per checked invoice: its type, the assistant's check result, the result after review, "
-                "the review state and how many values and findings the reviewer changed.",
+                "the review state, how many values and findings the reviewer changed, and how many questions "
+                "and what summary the assistant left for the reviewer.",
     "field_reviews": "One row per field of each invoice with a confirmed review: what the assistant found, "
-                     "whether the reviewer corrected it and what kind of correction it was. Built-in expense "
-                     "fields use their name as field_id.",
+                     "whether the reviewer corrected it and what kind of correction it was: not corrected, not "
+                     "read (the assistant gave no reading and the reviewer entered nothing), filled in, cleared "
+                     "(the reviewer removed the value), format only, amount differs, date differs or text "
+                     "differs. location_corrected says the reviewer moved the mark on the page. Built-in expense "
+                     "fields use their name as field_id. Invoices without a confirmed review have no rows here.",
     "rule_reviews": "One row per rule finding of each invoice with a confirmed review: the assistant's outcome, "
-                    "the final outcome and whether the reviewer overrode it, with the written reasons.",
-    "rules": "The project's rules, who proposed them and whether they were confirmed.",
+                    "the final outcome and whether the reviewer overrode it, with the written reasons. "
+                    "check_method says whether the assistant judged it from the page or it was calculated from "
+                    "the fields; the final outcome can also change because a field was corrected.",
+    "rules": "The project's rules, who proposed them (assistant from guidelines, shared rules or staff) and "
+             "whether they were confirmed or rejected.",
     "learnings": "Tips for the assistant written by staff, active or switched off.",
     "proposals": "Changes the assistant suggested for descriptions and project details, and what staff decided.",
     "proposal_basis": "The corrections each suggestion was based on, as they were when it was made. "
@@ -228,6 +235,8 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
             "fields_corrected": len(changed),
             "rules_checked": result.get("rules_checked", len(findings)),
             "rules_overridden": len(review.get("rules") or {}),
+            "assistant_questions": len((result.get("ai_original") or result).get("questions") or []),
+            "assistant_summary": codes.text((result.get("ai_original") or result).get("summary") or None),
         })
         if review.get("status") != "confirmed":
             continue
@@ -236,17 +245,23 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
             read = original.get(name) or {}
             reviewer = corrected.get(name)
             correction = classify(field.get("kind") or "text", read.get("value"), reviewer)
+            if correction == "not corrected" and not read.get("status") and _empty(read.get("value")):
+                correction = "not read"
+            moved = name in ((review.get("evidence") or {}).get("fields") or {})
             field_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "field_id": field.get("id") or name,
                 "field": field.get("label") or name, "kind": field.get("kind") or "text",
-                "assistant_status": read.get("status"), "corrected": correction != "not corrected",
+                "assistant_status": read.get("status"),
+                "corrected": correction not in ("not corrected", "not read"), "location_corrected": moved,
                 "correction": correction, "assistant_read_masked": mask_value(read.get("value")),
                 "reviewer_entered_masked": mask_value(reviewer), "assistant_note": codes.text(read.get("note")),
             })
         for finding in findings:
             rule_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "rule_id": finding["rule_id"],
-                "rule": finding.get("name"), "assistant_outcome": finding.get("ai_outcome"),
+                "rule": finding.get("name"),
+                "check_method": "assistant judgement" if finding["rule_id"] in visual else "calculated from fields",
+                "assistant_outcome": finding.get("ai_outcome"),
                 "final_outcome": finding.get("outcome"), "overridden": bool(finding.get("overridden")),
                 # Automatic checks write their messages from the invoice's values; only the
                 # assistant's own visual judgements are kept as written.
@@ -279,19 +294,22 @@ def _proposal_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list
                    "item": "field" if is_field else "rule",
                    "item_id": item.get("field_id") if is_field else item.get("rule_id"),
                    "item_name": item.get("field") if is_field else item.get("rule"),
-                   "about_target": bool(item.get("about_target")),
+                   "about_target": (proposal.get("kind") == "invoice_type" and item.get("type_id") == proposal.get("target"))
+                   or (item.get("field_id" if is_field else "rule_id") == proposal.get("target")
+                       and proposal.get("kind") == ("field" if is_field else "rule")),
                    "correction": None, "assistant_read_masked": None, "reviewer_entered_masked": None,
-                   "assistant_outcome": None, "reviewer_outcome": None, "reason": None}
+                   "assistant_outcome": None, "reviewer_outcome": None, "assistant_note": None,
+                   "reviewer_reason": None}
             if is_field:
                 kind = kinds.get((item.get("type_id"), item.get("field_id")), "text")
                 row |= {"correction": classify(kind, item.get("assistant_read"), item.get("reviewer")),
                         "assistant_read_masked": mask_value(item.get("assistant_read")),
                         "reviewer_entered_masked": mask_value(item.get("reviewer")),
-                        "reason": codes.text(item.get("assistant_note"))}
+                        "assistant_note": codes.text(item.get("assistant_note"))}
             else:
                 row |= {"assistant_outcome": item.get("assistant_outcome"),
                         "reviewer_outcome": item.get("reviewer_outcome"),
-                        "reason": codes.text(item.get("reviewer_reason"))}
+                        "reviewer_reason": codes.text(item.get("reviewer_reason"))}
             basis_rows.append(row)
     return proposal_rows, basis_rows
 
@@ -349,7 +367,8 @@ def build(slug: str) -> dict:
         "invoices": invoices, "field_reviews": field_rows, "rule_reviews": rule_rows,
         "rules": [{"rule_id": r.get("id"), "type_id": r.get("type_id"), "rule": r.get("name"),
                    "status": r.get("status"), "enabled": r.get("enabled", True),
-                   "proposed_by": _who(r["proposed_by"]) if r.get("proposed_by") else None,
+                   "proposed_by": (_who(r["proposed_by"]) if r["proposed_by"] in ("assistant", "staff")
+                                   else str(r["proposed_by"])) if r.get("proposed_by") else None,
                    "source": codes.text(r.get("source"))} for r in config["rules"]],
         "learnings": [{"learning_id": item.get("id"), "type_id": item.get("type_id"),
                        "text": codes.text(item.get("text")), "active": item.get("active", True),
