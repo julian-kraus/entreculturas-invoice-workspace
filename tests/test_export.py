@@ -645,6 +645,16 @@ def test_rows_preview_for_saved_layout_and_hand_picked_invoices(http):
     assert data["tsv_rows_only"].rstrip("\r\n").split("\r\n") == tsv[1:]
 
 
+def test_invoice_export_preserves_row_contract_and_supplies_safe_copy(http):
+    slug = setup_project()
+    add_invoice(slug, "f-1", total="=1+1")
+    detail = ok(http(f"/api/result/f-1?project={slug}")).json()
+    exported = ok(http(f"/api/export/invoice/f-1?project={slug}")).json()
+    assert exported["confirmed_row"] == detail["confirmed_row"]
+    copied = next(csv.reader(io.StringIO(exported["confirmed_row_tsv"]), delimiter="\t"))
+    assert "'=1+1" in copied
+
+
 def test_rows_by_type_and_date_range(http):
     slug = setup_project()
     scenario(slug)

@@ -127,7 +127,7 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
     }));
   const several = state.selected === id && (state.detail?.expense_lines || []).length > 1;
   if (confirmedRow && data.confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () => {
-    copyConfirmedRows(id, project, data.confirmed_row).catch(error => notify(error.message, true));
+    copyConfirmedRows(id, project, data.confirmed_row_tsv).catch(error => notify(error.message, true));
   }));
   if (confirmedRow && data.register_row) actions.append(button("Copy register row", () => {
     void copyText(data.register_row, "Register row copied.");

@@ -449,7 +449,8 @@ class Handler(BaseHTTPRequestHandler):
             has_marked_pdf = target is not None and target.is_relative_to(project_dir(slug).resolve()) and target.is_file()
             return self.send_json({
                 "marked_pdf_url": file_url(target, slug, download=True) if has_marked_pdf else None,
-                "confirmed_row": spreadsheet_row(detail["confirmed_row"]) if detail["confirmed_row"] is not None else None,
+                "confirmed_row": detail["confirmed_row"],
+                "confirmed_row_tsv": spreadsheet_row(detail["confirmed_row"]) if detail["confirmed_row"] is not None else None,
                 "register_row": spreadsheet_row(register_row(result, load_config(slug))) if detail["confirmed_row"] is not None else None,
                 "results": invoice_results(slug, invoice_id, result) if result else None,
             })
