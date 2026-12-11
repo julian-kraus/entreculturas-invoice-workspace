@@ -62,6 +62,73 @@ def image_upload(name, fmt="PNG"):
     return {"name": name, "data": base64.b64encode(buf.getvalue()).decode()}
 
 
+def test_new_project_guideline_requirement_survives_reload_and_upload(api, workspace):
+    api("/api/project/create", {"name": "Needs guidelines", "require_guidelines": True})
+    api("/api/project/create", {"name": "Existing"})
+
+    def states():
+        return {p["slug"]: p["guidelines_required"] for p in api("/api/state")["projects"]}
+
+    assert states() == {"needs-guidelines": True, "existing": False}
+    api("/api/project/switch", {"slug": "needs-guidelines"})
+    with pytest.raises(HTTPError, match="400"):
+        api("/api/guidelines/upload?project=needs-guidelines", {"name": "invalid.txt", "data": ""})
+    assert states()["needs-guidelines"] is True
+
+    api("/api/guidelines/upload?project=needs-guidelines", {
+        "name": "rules.txt", "data": base64.b64encode(b"Guideline text").decode(),
+    })
+    assert states()["needs-guidelines"] is False
+    assert not (workspace / "projects/needs-guidelines/.guidelines-required").exists()
+
+
+def test_import_and_interrupted_upload_recover_guideline_requirement(api, workspace):
+    setup = {"format": project.SETUP_FORMAT, "rules": []}
+    api("/api/project/import", {"name": "Imported", "setup": setup, "require_guidelines": True})
+    marker = workspace / "projects/imported/.guidelines-required"
+    assert marker.exists()
+    assert api("/api/state")["projects"][0]["guidelines_required"] is True
+
+    # Simulate a process stopping after the file was published but before it
+    # cleared the marker. Reading state recovers without requiring a reupload.
+    (workspace / "projects/imported/guidelines/rules.txt").write_text("Guideline text")
+    assert api("/api/state")["projects"][0]["guidelines_required"] is False
+    assert not marker.exists()
+
+
+def test_incomplete_website_project_blocks_check_until_guideline_added(api):
+    api("/api/project/create", {"name": "Needs guidelines", "require_guidelines": True})
+    api("/api/invoices/upload?project=needs-guidelines", image_upload("receipt.png"))
+    draft = {"type_id": "INVOICE", "fields": {}}
+    for action in (
+        lambda: results.inspect("needs-guidelines", "receipt"),
+        lambda: results.save("needs-guidelines", "receipt", draft),
+        lambda: results.save("needs-guidelines", "receipt", draft, dry_run=True),
+        lambda: results.recalculate("needs-guidelines", "receipt"),
+    ):
+        with pytest.raises(common.WorkspaceError, match="Add the funder guidelines"):
+            action()
+    assert not common.result_path("needs-guidelines", "receipt").exists()
+
+    api("/api/guidelines/upload?project=needs-guidelines", {
+        "name": "rules.txt", "data": base64.b64encode(b"Guideline text").decode(),
+    })
+    assert results.inspect("needs-guidelines", "receipt")["revision"] is None
+    results.save("needs-guidelines", "receipt", draft)
+    assert results.detail_state("needs-guidelines", "receipt")["result"]
+
+
+def test_guideline_requirement_is_rechecked_before_save(api):
+    api("/api/project/create", {"name": "Alpha"})
+    api("/api/invoices/upload?project=alpha", image_upload("receipt.png"))
+    inspected = results.inspect("alpha", "receipt")
+    (common.project_dir("alpha") / ".guidelines-required").touch()
+    with pytest.raises(common.WorkspaceError, match="Add the funder guidelines"):
+        results.save("alpha", "receipt", {"type_id": "INVOICE", "fields": {}},
+                     source_digest=inspected["source_digest"], config_digest=inspected["config_digest"])
+    assert not common.result_path("alpha", "receipt").exists()
+
+
 def test_result_view_uses_separate_page_sets_for_recheck(api):
     api("/api/project/create", {"name": "Alpha"})
     api("/api/invoices/upload?project=alpha", image_upload("Receipt.png"))

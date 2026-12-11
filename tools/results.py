@@ -54,6 +54,10 @@ class ReviewConflict(WorkspaceError):
 
 def require_inbox_handled(slug: str) -> None:
     """Call under the project lock before beginning or publishing a check."""
+    from project import guidelines_required
+
+    if guidelines_required(slug):
+        raise WorkspaceError("Add the funder guidelines in Project setup before checking invoices.")
     rules = load_json(project_dir(slug) / "rules.json", [])
     count = sum(rule.get("status") == "proposed" for rule in rules) + len(pending_proposals(slug))
     if count:

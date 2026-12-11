@@ -517,14 +517,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise WorkspaceError("Give the project a name.")
             copy_from = body.get("copy_rules_from") or None
             slug = create(name, check_id(copy_from, "project") if copy_from else None, body.get("notes"),
-                          template=body.get("template") is True)
+                          template=body.get("template") is True,
+                          require_guidelines=body.get("require_guidelines") is True)
             set_current_project(slug)
             return self.send_json({"current": slug})
         if path == "/api/project/import":
             name = str(body.get("name", "")).strip()
             if not name:
                 raise WorkspaceError("Give the project a name.")
-            slug = import_setup(name, body.get("setup"), body.get("notes"))
+            slug = import_setup(name, body.get("setup"), body.get("notes"),
+                                require_guidelines=body.get("require_guidelines") is True)
             set_current_project(slug)
             return self.send_json({"current": slug})
         slug = self.scoped_project(required=True)
@@ -564,6 +566,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/guidelines/upload":
             with review_lock(slug):
                 upload = save_upload(project_dir(slug) / "guidelines", body, GUIDELINE_SUFFIXES)
+                (project_dir(slug) / ".guidelines-required").unlink(missing_ok=True)
                 log(slug, "staff", "guideline added", {"file": upload["stored_file"]})
             return self.send_json({"file": upload["stored_file"]})
         if path.startswith("/api/result/") and path.endswith("/review"):

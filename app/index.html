@@ -33,14 +33,11 @@
     <label>Project information (optional)
       <textarea id="new-project-notes" rows="5" aria-describedby="new-project-notes-hint"></textarea>
     </label>
-    <p class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file or use the template, what you write here replaces the project information in the file.</p>
+    <p class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file, what you write here replaces the project information in the file.</p>
     <fieldset class="starting-setup">
       <legend>Starting setup</legend>
       <label><input type="radio" name="starting-setup" value="standard" checked>
         <span><b>Standard invoice fields</b><small>Start with five common fields and no rules.</small></span>
-      </label>
-      <label><input type="radio" name="starting-setup" value="template">
-        <span><b>Bundled AEXCID template</b><small>Use the supplied invoice types, fields and proposed rules.</small></span>
       </label>
       <label id="copy-project-choice" hidden><input type="radio" name="starting-setup" value="copy">
         <span><b>Copy an existing project</b><small>Use its current types, fields and rules. Confirmed rules become proposed.</small></span>
@@ -55,8 +52,8 @@
         <input type="file" id="new-project-file" accept=".json">
       </label>
     </fieldset>
-    <label>Funder guidelines (optional)
-      <input type="file" id="new-project-guidelines" accept=".pdf,.txt,.md" multiple>
+    <label>Funder guidelines
+      <input type="file" id="new-project-guidelines" accept=".pdf,.txt,.md" multiple required>
       <small>Readable guideline text, invoice types, fields and existing rules are sent to Codex using your signed-in plan to detect proposed rules.</small>
     </label>
     </div>
@@ -77,6 +74,10 @@
 </nav>
 <main>
   <div id="notice" class="notice" role="status" hidden></div>
+  <section id="incomplete-project" class="incomplete-project" aria-label="Project setup incomplete" hidden>
+    <span>This project needs funder guidelines to finish setup.</span>
+    <button type="button" class="ghost" id="resume-guidelines">Add guidelines</button>
+  </section>
   <div id="no-project" class="empty" hidden><h2>Choose a project</h2><p>Select a project above or create one to start checking invoices.</p></div>
   <section id="panel-invoices" class="panel" aria-labelledby="tab-invoices">
     <div id="invoice-home">
@@ -152,7 +153,7 @@
       <li>Sign in to Claude Code or Codex on this computer.</li>
       <li>Open this folder in the app and ask “Set this up”. The assistant installs Python and the required tools in the workspace folder.</li>
       <li>Ask “Open the workspace”, or double-click <code>start-workspace</code> in the folder.</li>
-      <li>Choose a project at the top, or create one. Choose Template project to start with the AEXCID invoice types, fields to extract and proposed rules.</li>
+      <li>Choose a project at the top, or create one with the funder guidelines. You can start with standard fields, copy an existing project, or import a shared setup.</li>
       <li>If you use Codex, trust this folder when prompted so Codex uses the assistant settings.</li>
     </ol>
     <p class="muted small">The full guide is in README.md in this folder.</p>

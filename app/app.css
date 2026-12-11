@@ -71,6 +71,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tabs button[aria-current="page"] { background: var(--ink); color: var(--accent-ink); font-weight: 650; }
 main { padding: 18px 20px 40px; }
 .notice, .setup-notice { padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; background: var(--pass-bg); }
+.incomplete-project { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 6px; margin-bottom: 14px; background: var(--look-bg); }
+.incomplete-project[hidden] { display: none; }
 .notice.error, .setup-notice.error { background: var(--fail-bg); }
 
 .invoices-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }

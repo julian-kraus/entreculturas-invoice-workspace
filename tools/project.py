@@ -33,6 +33,22 @@ from review_lock import review_lock
 from rules import set_rule_status
 
 
+def guidelines_required(slug: str) -> bool:
+    """Whether website onboarding still needs a successful guideline upload.
+
+    Call while holding the project lock. A published file also recovers the
+    case where an upload completed just before the process stopped.
+    """
+    marker = project_dir(slug) / ".guidelines-required"
+    guidelines = project_dir(slug) / "guidelines"
+    has_guidelines = any(path.is_file() and not path.name.startswith(".") for path in guidelines.iterdir()) if guidelines.is_dir() else False
+    # Recover if an upload reached the project before the process stopped while
+    # clearing the onboarding marker.
+    if marker.exists() and has_guidelines:
+        marker.unlink(missing_ok=True)
+    return marker.exists() and not has_guidelines
+
+
 def project_summary(slug: str) -> dict:
     config = load_config(slug)
     invoices = invoice_files(slug)
@@ -45,6 +61,7 @@ def project_summary(slug: str) -> dict:
         "checked": len(checked),
         "rules_confirmed": sum(1 for r in rules if r.get("status") == "confirmed" and r.get("enabled", True)),
         "rules_proposed": sum(1 for r in rules if r.get("status") == "proposed"),
+        "guidelines_required": guidelines_required(slug),
     }
 
 
@@ -120,7 +137,7 @@ def decide_rule(slug: str, expected: dict, status: str, who: str = "assistant") 
         return set_rule_status(slug, expected["id"], status, who, expected)
 
 
-def _publish_project(name: str, setup: dict) -> str:
+def _publish_project(name: str, setup: dict, *, require_guidelines: bool = False) -> str:
     name = name.strip()
     if not name:
         raise WorkspaceError("Give the project a name.")
@@ -139,6 +156,8 @@ def _publish_project(name: str, setup: dict) -> str:
             save_json(staging / f"{key}.json", setup[key])
         save_json(staging / "project.json", setup["project"] | {"name": name})
         save_json(staging / "exports.json", setup["exports"])
+        if require_guidelines:
+            (staging / ".guidelines-required").touch()
         try:
             staging.rename(target)
         except OSError as error:
@@ -157,13 +176,14 @@ def _notes(value) -> str:
     return value.strip()
 
 
-def create(name: str, copy_from: str | None, notes: str = "", *, template: bool = False) -> str:
+def create(name: str, copy_from: str | None, notes: str = "", *, template: bool = False,
+           require_guidelines: bool = False) -> str:
     notes = _notes(notes)
     if template:
         if copy_from:
             raise WorkspaceError("Choose one starting setup for your project.")
         bundled = Path(__file__).resolve().parents[1] / "templates" / "example-aexcid.json"
-        return import_setup(name, load_json(bundled), notes or None)
+        return import_setup(name, load_json(bundled), notes or None, require_guidelines=require_guidelines)
     if copy_from:
         config = load_config(existing_project(copy_from))
         for rule in config["rules"]:
@@ -188,7 +208,7 @@ def create(name: str, copy_from: str | None, notes: str = "", *, template: bool 
     config["project"] = {"funder": "", "period_start": "", "period_end": "", "currency": "", "reporting_currency": "EUR",
                          "exchange_rate": "", "notes": notes}
     config["learnings"] = []
-    slug = _publish_project(name, config)
+    slug = _publish_project(name, config, require_guidelines=require_guidelines)
     log(slug, "staff", "project created", {"name": name, "copied_rules_from": copy_from, "notes": notes})
     return slug
 
@@ -204,7 +224,7 @@ def export_setup(slug: str) -> dict:
             "learnings": config["learnings"], "exports": load_layouts(slug)}
 
 
-def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
+def import_setup(name: str, setup: dict, notes: str | None = None, *, require_guidelines: bool = False) -> str:
     if not isinstance(setup, dict) or setup.get("format") != SETUP_FORMAT:
         raise WorkspaceError("This file is not a setup exported from the invoice workspace.")
     project = setup.get("project", {})
@@ -224,7 +244,7 @@ def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
         config["exports"] = validate_layouts(setup["exports"]) if "exports" in setup else [default_layout()]
     except (WorkspaceError, json.JSONDecodeError, OSError) as error:
         raise WorkspaceError("The setup file has an invalid 'exports' part.") from error
-    slug = _publish_project(name, config)
+    slug = _publish_project(name, config, require_guidelines=require_guidelines)
     log(slug, "staff", "project created from a setup file", {"exported_at": setup.get("exported_at"),
         "rules": len(setup.get("rules", [])), "types": len(setup.get("invoice_types", [])),
         "notes": config["project"]["notes"]})
