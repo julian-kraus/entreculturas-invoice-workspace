@@ -241,6 +241,36 @@ function historyExportOptions(entries, project) {
     el("div", { class: "action-row" }, download), el("ul", { class: "history" }, rows));
 }
 
+function feedbackSummary(counts) {
+  const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  return [plural(counts.reviewed_invoices, "reviewed invoice", "reviewed invoices"),
+    plural(counts.corrected_fields, "corrected value", "corrected values"),
+    plural(counts.overridden_rules, "changed finding", "changed findings"),
+    plural(counts.learnings, "tip", "tips"),
+    `${plural(counts.proposals, "suggested change", "suggested changes")} (${counts.approved_proposals} approved)`].join(" · ");
+}
+
+function feedbackExport(project) {
+  const status = el("p", { class: "muted small", role: "status", text: "Counting reviews…" });
+  api("GET", "/api/feedback/summary", undefined, project)
+    .then(counts => { status.textContent = `In the file now: ${feedbackSummary(counts)}.`; })
+    .catch(error => { status.textContent = error.message; });
+  return el("section", { class: "card" }, el("h3", { text: "Review feedback for the developers" }),
+    exportMessage("One file with correction categories, rule outcomes, suggestions and activity counts, so the developers can see where the assistant needs to improve."),
+    exportMessage("Invoice names are replaced by codes. Free-form notes, reasons, summaries, tips and descriptions are left out. Pseudonymous identifiers, dates and value shapes remain and may be sensitive. Review the file before sharing."),
+    status,
+    el("details", {}, el("summary", { text: "What's in the file" }),
+      el("ul", { class: "small" }, [
+        "Invoices: type, check result and how many values and findings the reviewer changed.",
+        "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
+        "Rule reviews: what the assistant decided and the final decision.",
+        "Rules and tips: identifiers, statuses and who suggested them; tip text is omitted.",
+        "Suggested changes: identifiers, decisions and correction categories.",
+        "History: timestamps, roles and actions; free-form details are omitted.",
+      ].map(text => el("li", { text })))),
+    el("div", { class: "action-row" }, downloadLink("Download feedback file", "/api/export/feedback.json", project)));
+}
+
 function historyExports(project) {
   const options = el("div");
   const history = el("details", { ontoggle: () => {
@@ -307,6 +337,6 @@ export async function loadExports() {
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
         workbookButton("Download setup workbook", "/api/export/setup.xlsx", project))),
-    historyExports(project), feedbackExports(project));
+    feedbackExports(project), feedbackExport(project), historyExports(project));
   await invoiceOptions?.loadSelected?.();
 }

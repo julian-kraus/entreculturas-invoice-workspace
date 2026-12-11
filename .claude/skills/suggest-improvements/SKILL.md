@@ -19,7 +19,7 @@ Work from the repository root.
 4. For each pattern, write one change in the format shown by `./.tools/uv run tools/proposals.py` (run it without arguments): the item's `kind` and `target` id, the new text in `changes`, a one-sentence `reason` a non-technical reviewer understands, and the confirmed-review invoice IDs it is based on in `evidence`. For a proposal based only on a saved project tip, leave `evidence` empty and identify the tip in the reason.
    - Rewrite the whole description so it stays readable, keeping what still holds and adding what the corrections showed. Name the document and where on it to look.
    - Do not propose a change that is already waiting.
-5. Save the list to `projects/<project>/work/proposed-changes.json` and run `./.tools/uv run tools/proposals.py propose <that file>`. Fix any problems it reports.
+5. Save the list to `projects/<project>/work/proposed-changes.json` and run `./.tools/uv run tools/proposals.py propose <that file>`. Fix any problems it reports. Each proposal keeps a copy of the corrections and tips it was based on, so list every invoice the pattern comes from in `evidence` (at most 10).
 6. Reply with a short plain list of what you proposed and why, and ask the person to approve or reject each one under Project setup → Inbox on the workspace page.
 
 Do not change fields, types or rules directly. If you see no clear pattern, say so and propose nothing.

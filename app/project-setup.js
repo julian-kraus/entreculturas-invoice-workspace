@@ -1023,13 +1023,52 @@ function proposedInput(change, key, original) {
   return el("label", {}, label, bind(change.after, key, input, inboxEdited));
 }
 
+function plural(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+
+function correctionLine(item) {
+  const empty = value => value === null || value === undefined || value === "" ? "nothing" : value;
+  if (item.rule_id) {
+    const outcome = value => value ? String(value).replaceAll("_", " ") : "no outcome";
+    return `${item.rule || item.rule_id}: assistant said ${outcome(item.assistant_outcome)}, reviewer chose ${outcome(item.reviewer_outcome)}`
+      + (item.reviewer_reason ? `. Reason: ${item.reviewer_reason}` : "") + ` (${item.invoice})`;
+  }
+  return `${item.field || item.field_id}: assistant read ${empty(item.assistant_read)}, reviewer entered ${empty(item.reviewer)} (${item.invoice})`;
+}
+
+function basisDetails(change) {
+  const basis = change.basis;
+  if (!basis) {
+    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+  }
+  const corrections = basis.corrections || [];
+  const tips = basis.learnings || [];
+  if (!corrections.length && !tips.length) {
+    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+  }
+  const invoices = new Set(corrections.map(item => item.invoice)).size;
+  const about = corrections.filter(item => item.about_target);
+  const others = corrections.filter(item => !item.about_target);
+  const scope = change.kind === "project" || !corrections.length ? "" : `, ${about.length} about this item`;
+  const parts = [corrections.length ? `${plural(corrections.length, "correction")} on ${plural(invoices, "reviewed invoice")}${scope}` : null,
+    tips.length ? plural(tips.length, "tip") : null].filter(Boolean);
+  const list = items => el("ul", { class: "small" }, items.map(item => el("li", { text: correctionLine(item) })));
+  return el("details", { class: "basis" },
+    el("summary", { class: "muted small", text: `Based on ${parts.join(" and ")}, as they were when this was suggested` }),
+    about.length ? el("p", { class: "muted small", text: "About this item:" }) : null,
+    about.length ? list(about) : null,
+    others.length && about.length ? el("p", { class: "muted small", text: "Other corrections on the same invoices:" }) : null,
+    others.length ? list(others) : null,
+    tips.length ? el("p", { class: "muted small", text: "Tips at the time:" }) : null,
+    tips.length ? el("ul", { class: "small" }, tips.map(tip => el("li", { text: tip.text }))) : null);
+}
+
 function changeRow(change) {
   const original = state.config.pending_changes.find(row => row.id === change.id);
   const details = el("div", { class: "setup-row-details" }, el("p", { text: change.reason }),
     el("div", { class: "diff card" }, Object.keys(change.after).map(key => el("div", {},
       el("div", { class: "before", text: `Current ${PROJECT_LABEL[key] || key.replaceAll("_", " ")}: ${changeText(change.before[key])}` }),
       proposedInput(change, key, original.after[key])))),
-    change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null, rowError("change", change.id));
+    basisDetails(change), rowError("change", change.id));
   return setupRow(change.target_name || change.target, change.kind === "project" ? "Change to project details" : `Change to ${change.kind.replace("_", " ")}`, details, decisionButtons(change, "change"), entryKey("change", change.id));
 }
 

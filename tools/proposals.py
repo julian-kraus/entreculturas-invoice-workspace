@@ -155,7 +155,7 @@ def _propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]
             if problem:
                 problems.append(f"{label}: {problem}")
                 continue
-            added.append(_proposal(proposals, added, draft, who, kind="project", target="project", **change))
+            added.append(_proposal(slug, proposals, added, draft, who, kind="project", target="project", **change))
             continue
         if kind not in EDITABLE:
             problems.append(f"{label}: kind must be field, invoice_type, rule or project.")
@@ -191,7 +191,7 @@ def _propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]
         if before == changes:
             problems.append(f"{label}: this is already the current value.")
             continue
-        added.append(_proposal(proposals, added, draft, who, kind=kind, target=target,
+        added.append(_proposal(slug, proposals, added, draft, who, kind=kind, target=target,
                                target_name=items[target].get("label") or items[target].get("name") or target,
                                before=before, after=changes, correction_snapshot=snapshots))
     if problems:
@@ -201,11 +201,12 @@ def _propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]
     return [p["id"] for p in added]
 
 
-def _proposal(proposals: list, added: list, draft: dict, who: str, **change) -> dict:
+def _proposal(slug: str, proposals: list, added: list, draft: dict, who: str, **change) -> dict:
     number = len(proposals) + len(added) + 1
-    return {"id": f"C{number:03d}", **change, "reason": draft["reason"].strip(),
-            "evidence": [str(e) for e in draft.get("evidence", [])][:10],
-            "status": "pending", "proposed_by": who, "created": now_iso()}
+    evidence = [str(e) for e in draft.get("evidence", [])][:10]
+    return {"id": f"C{number:03d}", **change, "reason": draft["reason"].strip(), "evidence": evidence,
+            "status": "pending", "proposed_by": who, "created": now_iso(),
+            "basis": _basis(slug, change["kind"], change["target"], evidence)}
 
 
 def decide(slug: str, proposal_id: str, approve: bool, who: str = "staff", *,
@@ -261,28 +262,40 @@ def decide(slug: str, proposal_id: str, approve: bool, who: str = "staff", *,
     return proposal
 
 
+def review_corrections(slug: str, invoice_id: str, result: dict, config: dict | None = None) -> list[dict]:
+    """What the reviewer changed on one confirmed invoice: field values and rule outcomes."""
+    from checks import record_for_display
+
+    config = config or load_config(slug)
+    review = result.get("review") or {}
+    if review.get("status") != "confirmed":
+        return []
+    labels = {(f["type_id"], f["name"]): (f["id"], f["label"]) for f in config["fields"]}
+    original = (result.get("ai_original") or result).get("fields", {})
+    items = []
+    for name, value in (review.get("fields") or {}).items():
+        field_id, label = labels.get((result.get("type_id"), name), (None, name))
+        items.append({"invoice": invoice_id, "type_id": result.get("type_id"), "field_id": field_id,
+                      "field": label, "assistant_read": (original.get(name) or {}).get("value"),
+                      "reviewer": value, "assistant_note": (original.get(name) or {}).get("note")})
+    findings = {f["rule_id"]: f for f in (record_for_display(result) or {}).get("rule_results", [])}
+    decisions = review.get("rules") or {}
+    reasons = review.get("rule_reasons") or {}
+    for rule_id in sorted(decisions.keys() | reasons.keys()):
+        finding = findings.get(rule_id, {})
+        items.append({"invoice": invoice_id, "type_id": result.get("type_id"), "rule_id": rule_id,
+                      "rule": finding.get("name", rule_id), "assistant_outcome": finding.get("ai_outcome"),
+                      "reviewer_outcome": decisions.get(rule_id), "reviewer_reason": reasons.get(rule_id)})
+    return items
+
+
 def corrections(slug: str) -> dict:
     """Collect review corrections, project tips and pending proposals."""
     config = load_config(slug)
-    labels = {(f["type_id"], f["name"]): (f["id"], f["label"]) for f in config["fields"]}
     results_dir = project_dir(slug) / "results"
     items = []
     for result_file in sorted(results_dir.glob("*.json")) if results_dir.exists() else []:
-        result = load_json(result_file, {})
-        review = result.get("review") or {}
-        if review.get("status") != "confirmed":
-            continue
-        original = (result.get("ai_original") or result).get("fields", {})
-        for name, value in (review.get("fields") or {}).items():
-            field_id, label = labels.get((result.get("type_id"), name), (None, name))
-            items.append({"invoice": result_file.stem, "type_id": result.get("type_id"), "field_id": field_id,
-                          "field": label, "assistant_read": (original.get(name) or {}).get("value"),
-                          "reviewer": value, "assistant_note": (original.get(name) or {}).get("note")})
-        decisions = review.get("rules") or {}
-        reasons = review.get("rule_reasons") or {}
-        for rule_id in sorted(decisions.keys() | reasons.keys()):
-            items.append({"invoice": result_file.stem, "type_id": result.get("type_id"), "rule_id": rule_id,
-                          "reviewer_outcome": decisions.get(rule_id), "reviewer_reason": reasons.get(rule_id)})
+        items += review_corrections(slug, result_file.stem, load_json(result_file, {}) or {}, config)
     return {"corrections": items, "learnings": config["learnings"],
             "pending_proposals": pending(slug)}
 
@@ -324,6 +337,49 @@ def feedback_summary(slug: str) -> dict:
         }
 
 
+def _basis(slug: str, kind: str, target: str, evidence: list[str]) -> dict:
+    """The corrections and tips a proposal rests on, kept with it so later reviews can't change them."""
+    config = load_config(slug)
+    found = []
+    for invoice_id in dict.fromkeys(evidence):
+        try:
+            result = load_json(result_path(slug, invoice_id), {}) or {}
+        except WorkspaceError:
+            continue
+        found += review_corrections(slug, invoice_id, result, config)
+    for item in found:
+        item["about_target"] = (kind == "invoice_type" and item.get("type_id") == target) or \
+            (kind == "field" and item.get("field_id") == target) or (kind == "rule" and item.get("rule_id") == target)
+    if kind == "project":
+        type_id = None
+    elif kind == "invoice_type":
+        type_id = target
+    else:
+        file = EDITABLE[kind][0]
+        type_id = next((i.get("type_id") for i in load_json(project_dir(slug) / file, []) if i["id"] == target), None)
+    learnings = [{"id": item.get("id"), "type_id": item.get("type_id"), "text": item.get("text")}
+                 for item in config["learnings"] if item.get("active", True)
+                 and (type_id is None or item.get("type_id") in (type_id, "ALL"))]
+    return {"captured_at": now_iso(), "corrections": found, "learnings": learnings}
+
+
+def basis_summary(proposal: dict) -> str:
+    """A plain line on what a proposal rests on, without repeating any invoice values."""
+    basis = proposal.get("basis")
+    if basis is None:
+        return "Not recorded (proposed before this was kept)."
+    count = len(basis.get("corrections") or [])
+    invoices = len({c.get("invoice") for c in basis.get("corrections") or []})
+    tips = len(basis.get("learnings") or [])
+    about = sum(bool(c.get("about_target")) for c in basis.get("corrections") or [])
+    text = (f"{count} correction{'s' if count != 1 else ''} on {invoices} reviewed "
+            f"invoice{'s' if invoices != 1 else ''}")
+    if proposal.get("kind") != "project":
+        text += f", {about} of them about this item"
+    return text + (f" and {tips} tip{'s' if tips != 1 else ''}" if tips else "")
+
+
+
 def main() -> int:
     if len(sys.argv) < 2 or sys.argv[1] not in {"corrections", "propose", "list"}:
         print(__doc__, file=sys.stderr)
@@ -333,7 +389,8 @@ def main() -> int:
         if sys.argv[1] == "corrections":
             print_json(corrections(slug))
         elif sys.argv[1] == "list":
-            print_json(pending(slug))
+            print_json([{k: v for k, v in p.items() if k != "basis"} | {"basis_summary": basis_summary(p)}
+                        for p in pending(slug)])
         else:
             if len(sys.argv) != 3:
                 raise WorkspaceError("Give the draft file.")
