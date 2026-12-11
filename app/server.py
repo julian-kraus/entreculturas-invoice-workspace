@@ -308,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         """The saved layout and the invoice selection named in the address."""
         layout = find_layout(slug, self.query_value("layout") or "")
         selection = make_selection(self.query_value("invoices"), self.query_value("type"),
-                                   self.query_value("from"), self.query_value("to"))
+                                   self.query_value("from"), self.query_value("to"), self.query_value("include_drafts"))
         return layout, selection
 
     def read_body(self) -> dict:
@@ -493,6 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             layout, selection = self.export_request(slug)
             table = export_table(slug, layout, selection)
             if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
                 return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
                                        "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
@@ -502,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(to_csv(table), "text/csv; charset=utf-8", name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind, "rows": len(table["rows"]),
-                                                     "invoices": table["invoices"]})
+                                                     "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/layout-file":
             layout = find_layout(slug, self.query_value("layout") or "")
@@ -567,7 +569,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/exports/rows":
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = preview(export_table(slug, layout, body.get("selection") or {}))
+                table = preview(export_table(slug, layout, body.get("selection", {})))
             return self.send_json(table)
         if path == "/api/exports/download":
             kind = body.get("format")
@@ -575,9 +577,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise WorkspaceError("Choose Excel or CSV.")
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = export_table(slug, layout, body.get("selection") or {})
+                table = export_table(slug, layout, body.get("selection", {}))
                 apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
             if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
                 return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
                                        "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
@@ -585,7 +589,8 @@ class Handler(BaseHTTPRequestHandler):
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"
             self.send_bytes(data, mime, name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
-                                                       "rows": len(table["rows"]), "invoices": table["invoices"]})
+                                                       "rows": len(table["rows"]), "invoices": table["invoices"],
+                                                       "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/import":
             return self.send_json(read_layout_file(body.get("file"), load_layouts(slug), load_config(slug)))
