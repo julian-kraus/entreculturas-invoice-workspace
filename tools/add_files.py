@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 import base64
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
@@ -33,7 +32,7 @@ def main() -> int:
                 if path.stat().st_size > 20 * 1024 * 1024:
                     raise WorkspaceError("The file exceeds 20 MB.")
                 data = base64.b64encode(path.read_bytes()).decode("ascii")
-                with review_lock(slug) if args.kind == "guideline" else nullcontext():
+                with review_lock(slug):
                     upload = save_upload(folder, {"name": path.name, "data": data}, allowed,
                                          slug if args.kind == "invoice" else None)
                     log(slug, "assistant", f"{args.kind} added", upload)

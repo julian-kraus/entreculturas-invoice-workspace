@@ -47,6 +47,15 @@ button.ghost, .ghost-link { background: #fff; color: var(--ink); border: 1px sol
 button.ghost:not(:disabled):hover, .ghost-link:hover { background: var(--surface-2); border-color: var(--muted); }
 .ghost-link { text-decoration: none; }
 button.full { width: 100%; margin-top: 12px; }
+button.primary.danger { background: var(--fail); color: #fff; }
+button.delete-item { color: var(--fail); }
+.off-item { background: var(--surface-2); }
+.card .head .item-title { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.pill.off { background: #fff; border: 1px solid var(--muted); }
+.guideline-files li { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 2px 0; }
+.delete-dialog ul { margin: 4px 0 10px; padding-left: 20px; }
+dialog.delete-dialog label.delete-confirm { display: flex; gap: 8px; align-items: flex-start; margin: 4px 0 14px; color: var(--ink); }
+dialog.delete-dialog label.delete-confirm input { margin-top: 4px; }
 button:disabled { opacity: 0.5; cursor: default; }
 
 .help { max-width: 75ch; }
@@ -62,6 +71,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tabs button[aria-current="page"] { background: var(--ink); color: var(--accent-ink); font-weight: 650; }
 main { padding: 18px 20px 40px; }
 .notice, .setup-notice { padding: 10px 14px; border-radius: 6px; margin-bottom: 14px; background: var(--pass-bg); }
+.incomplete-project { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 6px; margin-bottom: 14px; background: var(--look-bg); }
+.incomplete-project[hidden] { display: none; }
 .notice.error, .setup-notice.error { background: var(--fail-bg); }
 
 .invoices-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -385,12 +396,20 @@ legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
 .export-pick { margin: 12px 0 0; }
 .toolbar label.inline, .card label.inline { display: flex; align-items: center; gap: 6px; }
 .export-columns { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: column; }
-.export-column { display: grid; grid-template-columns: minmax(10rem, 1.3fr) minmax(8rem, 1fr) minmax(8rem, .8fr) auto; gap: 10px; align-items: end; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; }
-.export-column label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
-.export-column input, .export-column select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
-.column-source { display: grid; gap: 2px; padding-bottom: 6px; }
+.export-column { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 12px; align-items: end; min-width: 0; border-radius: 6px; padding: 14px; background: #fff; }
+.export-column label { display: grid; gap: 3px; min-width: 0; font-size: 0.82rem; color: var(--muted); }
+.export-column input, .export-column select { width: 100%; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
+.column-source { display: grid; gap: 3px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.column-source-label { font-size: 0.82rem; color: var(--muted); }
+.column-actions { grid-column: 1 / -1; justify-content: flex-start; }
 .column-source .source { font-weight: 600; }
 #panel-export-layouts > .card, #panel-export-layouts > fieldset { margin-bottom: 12px; }
 #panel-export-layouts .radio { display: flex; gap: 6px; align-items: center; }
 #panel-export-layouts td { white-space: nowrap; }
-@media (max-width: 760px) { .export-column { grid-template-columns: minmax(0, 1fr); } }
+
+.layout-management { margin-bottom: 12px; }
+.layout-management summary { display: inline-block; cursor: pointer; background: #fff; color: var(--ink); border: 1px solid #7a8790; border-radius: 6px; padding: 6px 12px; }
+.layout-management summary::after { content: " ▾"; }
+.layout-management[open] summary::after { content: " ▴"; }
+.layout-management summary:hover { background: var(--surface-2); border-color: var(--muted); }
+.layout-management .action-row { margin-top: 10px; }

@@ -1,4 +1,4 @@
-import { api, button, el, startRuleDetection, state } from "./workspace.js";
+import { api, button, dismissRuleDetectionFailure, el, startRuleDetection, state } from "./workspace.js";
 
 let requestNumber = 0;
 let previousDisplay = "";
@@ -27,7 +27,11 @@ export async function loadInvoiceRulesStatus(project, openRules) {
       contents.push(el("p", { text: detection.message || "Checking guidelines for rules…" }));
     } else if (detection.status === "failed") {
       contents.push(el("p", { text: detection.message || "Rule detection could not complete." }),
-        button("Retry rule detection", () => startRuleDetection(project)));
+        button("Retry rule detection", () => startRuleDetection(project)),
+        button("Dismiss", async () => {
+          await dismissRuleDetectionFailure(project);
+          await loadInvoiceRulesStatus(project, openRules);
+        }));
     }
     if (count) {
       contents.push(el("p", { text: `${count} proposed ${count === 1 ? "rule or change" : "rules or changes"} await review. Handle all Inbox items before checking invoices.` }),

@@ -15,6 +15,7 @@ from openpyxl.utils import get_column_letter
 
 from checks import final_fields, record_for_display
 from common import WorkspaceError, current_project, load_config, load_json, log, print_json, project_dir, rel
+from expenses import switched_off, visible_fields
 
 FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", "no applicable rules": "FBEBC8"}
 
@@ -22,8 +23,8 @@ FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", 
 SUMMARY_COLUMNS = ["Invoice", "File", "Type", "Status", "Date", "Total", "Currency", "Failed rules", "Reviewed", "Rules checked"]
 
 
-def summary_row(result: dict, type_names: dict) -> list:
-    fields = final_fields(result)
+def summary_row(result: dict, type_names: dict, config: dict | None = None) -> list:
+    fields = visible_fields(result, config) if config else final_fields(result)
     failed = [o["name"] for o in result.get("rule_results", []) if o["outcome"] == "failed"]
     return [
         result["invoice"], result.get("display_file", result.get("file")), type_names.get(result["type_id"], result["type_id"]),
@@ -43,7 +44,7 @@ REGISTER_COLUMNS = [
 
 def register_row(result: dict, config: dict) -> list:
     """Map explicit extracted values into the team's register columns."""
-    fields = final_fields(result)
+    fields = visible_fields(result, config)
     labels = {f["name"]: f.get("label", "") for f in config["fields"]
               if f.get("type_id") == result.get("type_id")}
 
@@ -86,6 +87,14 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
     invoice_type = next((item.get("name") for item in config["invoice_types"] if item["id"] == type_id), None)
     labels = {item["name"]: item.get("label") for item in config["fields"] if item["type_id"] == type_id}
     review = result.get("review") or {}
+    from bundles import final_supplier_invoices
+    supplier_fields = [
+        {"id": f"supplier_invoice_{index}.{name}", "name": f"Supplier invoice {index} · {labels.get(name) or name}",
+         "value": field.get("value"), "status": field.get("status"), "corrected": field.get("corrected", False)}
+        for index, supplier in enumerate(final_supplier_invoices(result), 1)
+        for name, field in supplier.get("fields", {}).items()
+        if name not in switched_off(config, type_id)
+    ]
     return {
         "project": slug, "project_name": config["project"].get("name") or slug,
         "invoice": invoice_id, "file": result.get("display_file") or result.get("file") or invoice_id,
@@ -100,12 +109,18 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
         "fields": [
             {"id": name, "name": labels.get(name) or name, "value": field.get("value"),
              "status": field.get("status"), "corrected": field.get("corrected", False)}
-            for name, field in final_fields(result).items()
-        ],
+            for name, field in visible_fields(result, config).items()
+        ] + supplier_fields,
     }
 
 
 def build(slug: str, who: str = "assistant") -> str:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _build(slug, who)
+
+
+def _build(slug: str, who: str = "assistant") -> str:
     config = load_config(slug)
     type_names = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
     results_dir = project_dir(slug) / "results"
@@ -121,9 +136,12 @@ def build(slug: str, who: str = "assistant") -> str:
                      "Assistant outcome", "Assistant explanation", "Reviewer reason"])
     fields_sheet = book.create_sheet("Fields")
     fields_sheet.append(["Invoice", "Field", "Value", "Status", "Corrected by reviewer"])
+    suppliers_sheet = book.create_sheet("Supplier invoices")
+    suppliers_sheet.append(["Bundle", "Supplier invoice", "Page", "Field", "Value", "Status", "Corrected by reviewer"])
+    from bundles import final_supplier_invoices
     for result in results:
-        fields = final_fields(result)
-        summary.append(summary_row(result, type_names))
+        fields = visible_fields(result, config)
+        summary.append(summary_row(result, type_names, config))
         register.append(register_row(result, config))
         fill = FILLS.get(result.get("status"))
         if fill:
@@ -136,7 +154,14 @@ def build(slug: str, who: str = "assistant") -> str:
         for name, field in fields.items():
             fields_sheet.append([result.get("invoice"), name, field.get("value"), field.get("status"),
                                  "yes" if field.get("corrected") else ""])
-    for sheet in (summary, register, findings, fields_sheet):
+        for index, supplier in enumerate(final_supplier_invoices(result), 1):
+            for name, field in supplier.get("fields", {}).items():
+                if name in switched_off(config, result.get("type_id")):
+                    continue
+                suppliers_sheet.append([result.get("invoice"), index, supplier.get("page"), name,
+                                        field.get("value"), field.get("status"),
+                                        "yes" if field.get("corrected") else ""])
+    for sheet in (summary, register, findings, fields_sheet, suppliers_sheet):
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for index, column in enumerate(sheet.columns, start=1):
@@ -168,12 +193,18 @@ if __name__ == "__main__":
 
 
 def build_setup(slug: str, who: str = "staff") -> str:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _build_setup(slug, who)
+
+
+def _build_setup(slug: str, who: str = "staff") -> str:
     """A readable Excel copy of the project setup: invoice types, fields to extract, rules and tips."""
     config = load_config(slug)
     book = Workbook()
     sheets = [
         ("Invoice types", ["id", "name", "budget_line", "description", "what_to_look_for", "enabled"], config["invoice_types"]),
-        ("Fields to extract", ["id", "type_id", "label", "name", "kind", "required", "hint", "export_key"], config["fields"]),
+        ("Fields to extract", ["id", "type_id", "label", "name", "kind", "required", "hint", "export_key", "enabled"], config["fields"]),
         ("Rules", ["id", "type_id", "status", "name", "check", "field", "value", "severity", "description", "hint", "source", "enabled"], config["rules"]),
         ("Tips", ["id", "type_id", "text", "source_invoice", "created", "active"], config["learnings"]),
     ]

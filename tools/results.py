@@ -33,14 +33,14 @@ from pathlib import Path
 from uuid import uuid4
 
 
-from checks import DUPLICATE_RULE, RULE_OUTCOMES, checked_result, final_fields, record_for_display
+from checks import DUPLICATE_RULE, RULE_OUTCOMES, applicable_rules, checked_result, final_fields, record_for_display
 from common import (
     WorkspaceError, ambiguous_invoice_ids, current_project, invoice_display_name, invoice_path, load_config, load_json, log, now_iso, print_json,
-    project_dir, rel, result_path, save_json,
+    project_dir, rel, result_path, retired_ids, save_json,
 )
 from expenses import (
     check_result_split, detected_paid_in_reporting, effective_fields, expense_lines, export_map, normalize_lines,
-    serialize,
+    serialize, switched_off,
 )
 from marks import draw
 from pages import render
@@ -54,6 +54,10 @@ class ReviewConflict(WorkspaceError):
 
 def require_inbox_handled(slug: str) -> None:
     """Call under the project lock before beginning or publishing a check."""
+    from project import guidelines_required
+
+    if guidelines_required(slug):
+        raise WorkspaceError("Add the funder guidelines in Project setup before checking invoices.")
     rules = load_json(project_dir(slug) / "rules.json", [])
     count = sum(rule.get("status") == "proposed" for rule in rules) + len(pending_proposals(slug))
     if count:
@@ -63,7 +67,7 @@ def require_inbox_handled(slug: str) -> None:
         )
 
 
-ALLOWED_KEYS = {"type_id", "type_reason", "fields", "visual", "questions", "summary"}
+ALLOWED_KEYS = {"type_id", "type_reason", "fields", "visual", "questions", "summary", "supplier_invoices", "consistency_findings"}
 
 
 def revision(result: dict | None) -> str | None:
@@ -94,7 +98,7 @@ def detail_state(slug: str, invoice_id: str) -> dict:
     row = None
     if is_confirmed(result):
         types = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
-        row = summary_row(result, types)
+        row = summary_row(result, types, config)
     candidate = stored.get("pending_recheck")
     if candidate:
         candidate = candidate | {"origin": candidate.get("origin", "unknown"), "result": record_for_display(candidate["result"])}
@@ -182,7 +186,11 @@ def reconcile_effects(slug: str, invoice_id: str) -> None:
             file = project_dir(slug) / "learnings.json"
             learnings = load_json(file, [])
             if not any(item.get("operation_id") == op_id for item in learnings):
-                learnings.append({"id": f"L{len(learnings) + 1:03d}", "text": effect["tip"],
+                taken = {item.get("id") for item in learnings} | retired_ids(slug)
+                number = len(learnings) + 1
+                while f"L{number:03d}" in taken:
+                    number += 1
+                learnings.append({"id": f"L{number:03d}", "text": effect["tip"],
                                   "type_id": effect["type_id"], "source_invoice": invoice_id,
                                   "created": effect["at"], "active": True, "operation_id": op_id})
                 save_json(file, learnings)
@@ -209,7 +217,8 @@ def publish(slug: str, invoice_id: str, result: dict, previous: dict,
     result["revision"] = version
     result["marked_file"] = (out / f"{invoice_id}-marked.pdf").relative_to(path.parent).as_posix()
     try:
-        draw(slug, invoice_id, result=result, out_dir=out, save_pages=False)
+        rendered = draw(slug, invoice_id, result=result, out_dir=out, save_pages=False)
+        result["published_marks"] = rendered["marks"]
         if stage:
             pending = {"revision": version, "origin": origin, "result": result}
             saved = previous | {"pending_recheck": pending}
@@ -247,14 +256,21 @@ def require_original_source(slug: str, invoice_id: str, result: dict) -> None:
         raise ReviewConflict("The invoice file has changed since this result was checked. Recheck the current file before saving its review.")
 
 
-def inspect(slug: str, invoice_id: str) -> dict:
+def inspect(slug: str, invoice_id: str, *, compact: bool = False) -> dict:
     with review_lock(slug):
         require_inbox_handled(slug)
         if invoice_id in ambiguous_invoice_ids(slug):
             raise ReviewConflict("Multiple invoice files share this name and their saved result is unreadable. Resolve the source before checking.")
         reconcile_effects(slug, invoice_id)
         detail = detail_state(slug, invoice_id)
+        # Read the checking configuration while holding the same project lock as
+        # its digest, so one inspection supplies a consistent snapshot.
+        from project import show
+        project_config = show(slug)
+        if compact:
+            project_config = {key: project_config[key] for key in ("project", "invoice_types")}
         return {
+            "project_config": project_config,
             "revision": detail["revision"],
             "candidate": detail["candidate"],
             "review_status": ((detail["result"] or {}).get("review") or {}).get("status"),
@@ -262,9 +278,20 @@ def inspect(slug: str, invoice_id: str) -> dict:
         }
 
 
+def scoped_config(slug: str, invoice_id: str, type_id: str, source_digest: str, config_digest: str) -> dict:
+    """Load a single type only if the inspected source and setup remain current."""
+    from project import show
+    with review_lock(slug):
+        require_inbox_handled(slug)
+        current = input_digests(slug, invoice_id)
+        if current["source_digest"] != source_digest or current["config_digest"] != config_digest:
+            raise ReviewConflict("The invoice file or project setup changed after inspection. Start a fresh check.")
+        return show(slug, type_id=type_id)
+
+
 def save(slug: str, invoice_id: str, draft: dict, *, intent: str = "initial",
          expected_revision: str | None = None, source_digest: str | None = None,
-         config_digest: str | None = None) -> dict:
+         config_digest: str | None = None, dry_run: bool = False) -> dict:
     if not isinstance(draft, dict):
         raise WorkspaceError("The draft must be an object.")
     unknown = set(draft) - ALLOWED_KEYS
@@ -276,7 +303,8 @@ def save(slug: str, invoice_id: str, draft: dict, *, intent: str = "initial",
         require_inbox_handled(slug)
         if invoice_id in ambiguous_invoice_ids(slug):
             raise ReviewConflict("Multiple invoice files share this name and their saved result is unreadable. Resolve the source before checking.")
-        reconcile_effects(slug, invoice_id)
+        if not dry_run:
+            reconcile_effects(slug, invoice_id)
         source = invoice_path(slug, invoice_id)
         previous = load_json(result_path(slug, invoice_id)) or {}
         if intent == "initial":
@@ -293,17 +321,19 @@ def save(slug: str, invoice_id: str, draft: dict, *, intent: str = "initial",
             raise ReviewConflict("The invoice file changed. Read it again before saving.")
         if config_digest is not None and config_digest != current["config_digest"]:
             raise ReviewConflict("The project setup changed. Reload it and check the invoice again.")
-        # The page cache can predate an externally replaced source file. Refresh
-        # it before producing this check's marked PDF, and verify the file again.
-        render(slug, invoice_id)
-        if hashlib.sha256(source.read_bytes()).hexdigest() != current["source_digest"]:
-            raise ReviewConflict("The invoice file changed. Read it again before saving.")
         incoming = {"invoice": invoice_id, "file": source.name,
                     "display_file": invoice_display_name(slug, invoice_id, source=source),
                     "checked_at": now_iso(), "checked_by": "assistant",
                     "source_digest": current["source_digest"],
                     "fields": {}, "visual": {}, "questions": [], "summary": ""} | draft
-        checked = checked_result(slug, incoming)
+        checked = checked_result(slug, incoming, require_visual=True)
+        if dry_run:
+            return {"invoice": invoice_id, "status": checked["status"], "rules_checked": checked["rules_checked"],
+                    "rule_results": checked["rule_results"]}
+        # Refresh the page cache only once the draft validates.
+        render(slug, invoice_id)
+        if hashlib.sha256(source.read_bytes()).hexdigest() != current["source_digest"]:
+            raise ReviewConflict("The invoice file changed. Read it again before saving.")
         staged = is_confirmed(previous)
         failures = [o["name"] for o in checked["rule_results"] if o["outcome"] == "failed"]
         effect = {"id": uuid4().hex, "who": "assistant",
@@ -314,6 +344,8 @@ def save(slug: str, invoice_id: str, draft: dict, *, intent: str = "initial",
         finish_effects(slug, invoice_id)
     return {"invoice": invoice_id, "status": checked["status"], "rules_checked": checked["rules_checked"],
             "failed": failures, "unclear": [o["name"] for o in checked["rule_results"] if o["outcome"] == "unclear"],
+            "failed_rules": [{"id": o["rule_id"], "name": o["name"]} for o in checked["rule_results"] if o["outcome"] == "failed"],
+            "unclear_rules": [{"id": o["rule_id"], "name": o["name"]} for o in checked["rule_results"] if o["outcome"] == "unclear"],
             "staged": staged, "marked_pdf": pdf}
 
 
@@ -365,11 +397,29 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         config = load_config(slug)
         known_fields = {f["name"] for f in effective_fields(config, result.get("type_id"))}
         corrections = {k: v for k, v in (body.get("fields") or {}).items() if k in known_fields}
+        # The page doesn't show switched-off fields; keep their earlier corrections for when they come back.
+        hidden = switched_off(config, result.get("type_id"))
+        previous_corrections = (result.get("review") or {}).get("fields") or {}
+        corrections |= {k: v for k, v in previous_corrections.items() if k in hidden and k not in corrections}
         known_rules = {o["rule_id"] for o in result.get("rule_results", [])}
         known_rules.discard(DUPLICATE_RULE)
         decisions = body.get("rules", {})
         # Older clients submit only decisions. Preserve reasons while that decision stays the same.
         previous_review = result.get("review") or {}
+        supplier_corrections = body.get("supplier_fields", previous_review.get("supplier_fields", {}))
+        if not isinstance(supplier_corrections, dict):
+            raise WorkspaceError("Supplier corrections must be keyed by invoice number.")
+        suppliers = result.get("supplier_invoices") or []
+        from bundles import SUPPLIER_DOCUMENT_FIELDS
+        supplier_field_names = (known_fields & SUPPLIER_DOCUMENT_FIELDS) | {
+            rule.get("field") for rule in config["rules"]
+            if rule.get("document_scope") == "supplier_invoice" and rule.get("field") in known_fields
+        }
+        for index, values in supplier_corrections.items():
+            if (not isinstance(index, str) or not index.isdecimal() or str(int(index)) != index
+                    or int(index) >= len(suppliers) or not isinstance(values, dict)
+                    or any(name not in supplier_field_names for name in values)):
+                raise WorkspaceError("A supplier correction does not match a supplier invoice field.")
         if not isinstance(decisions, dict):
             raise WorkspaceError("Finding decisions must be keyed by rule.")
         if "rule_reasons" in body:
@@ -391,9 +441,20 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             if ({automatic, decision} == {"passed", "failed"} and not reasons.get(key)
                     and (previous_decisions.get(key) != decision or (previous_review.get("rule_reasons") or {}).get(key))):
                 raise WorkspaceError(f"Explain why you changed the decision for {findings[key].get('name', key)}.")
+        # Rules that exist but had no finding on screen (switched off, or on a switched-off field) keep the
+        # earlier decision, reason and location, so they come back with the rule. Rules that came back
+        # since the last save had no finding on screen either.
+        applicable = {r.get("id") for r in applicable_rules(result, config)}
+        unseen = ({r.get("id") for r in config["rules"]} - applicable) | (applicable - known_rules)
+        earlier_rules = {k: v for k, v in (previous_review.get("rules") or {}).items() if k in unseen}
+        earlier_reasons = {k: v for k, v in (previous_review.get("rule_reasons") or {}).items() if k in unseen}
         evidence = body.get("evidence", previous_review.get("evidence", {}))
         if not isinstance(evidence, dict) or set(evidence) - {"fields", "rules"}:
             raise WorkspaceError("Evidence locations must be grouped by field or rule.")
+        kept_locations = {k: v for k, v in ((previous_review.get("evidence") or {}).get("fields") or {}).items()
+                          if k in hidden}
+        if kept_locations and isinstance(evidence.get("fields", {}), dict):
+            evidence = evidence | {"fields": kept_locations | evidence.get("fields", {})}
         for group, known in (("fields", known_fields), ("rules", known_rules)):
             locations = evidence.get(group, {})
             if not isinstance(locations, dict):
@@ -412,10 +473,27 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         old_review = previous.get("review") or {}
         expense = _expense_review(body, old_review)
         who = body.get("by") or "staff"
+        decisions = earlier_rules | {k: v for k, v in decisions.items() if k not in unseen}
+        reasons = earlier_reasons | {k: v for k, v in reasons.items() if k not in unseen}
+        earlier_locations = {k: v for k, v in ((previous_review.get("evidence") or {}).get("rules") or {}).items()
+                             if k in unseen}
+        if earlier_locations:
+            evidence = evidence | {"rules": earlier_locations | {k: v for k, v in (evidence.get("rules") or {}).items()
+                                                                 if k not in unseen}}
         result["review"] = {"fields": corrections, "rules": decisions, "rule_reasons": reasons, "status": status,
-                            "by": who, "at": now_iso(), "note": body.get("note", ""), "evidence": evidence} | expense
+                            "by": who, "at": now_iso(), "note": body.get("note", ""), "evidence": evidence,
+                            "supplier_fields": supplier_corrections} | expense
         check_result_split(result, config)
         result = checked_result(slug, result)
+        # Decisions, reasons and locations for deleted rules go.
+        existing = {r.get("id") for r in config["rules"]}
+        saved_review = result["review"]
+        saved_review["rules"] = {k: v for k, v in saved_review["rules"].items() if k in existing}
+        saved_review["rule_reasons"] = {k: v for k, v in saved_review["rule_reasons"].items() if k in existing}
+        if isinstance(saved_review["evidence"].get("rules"), dict):
+            saved_review["evidence"] = saved_review["evidence"] | {
+                "rules": {k: v for k, v in saved_review["evidence"]["rules"].items() if k in existing}}
+        decisions, reasons = saved_review["rules"], saved_review["rule_reasons"]
         staged = is_confirmed(previous) and status == "draft"
         tip = (body.get("learning") or "").strip()
         effect = {
@@ -498,9 +576,10 @@ def discard_candidate(slug: str, invoice_id: str, body: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["save", "inspect"])
+    parser.add_argument("command", choices=["save", "inspect", "scope", "preview"])
     parser.add_argument("invoice")
     parser.add_argument("draft", nargs="?")
+    parser.add_argument("--compact", action="store_true", help="Show project and invoice types without all rules.")
     parser.add_argument("--intent", choices=["initial", "recheck"], default="initial")
     parser.add_argument("--revision")
     parser.add_argument("--source-digest")
@@ -509,7 +588,11 @@ def main() -> int:
     try:
         slug = current_project()
         if args.command == "inspect":
-            print_json(inspect(slug, args.invoice))
+            print_json(inspect(slug, args.invoice, compact=args.compact))
+        elif args.command == "scope":
+            if not args.draft or not args.source_digest or not args.config_digest:
+                raise WorkspaceError("Give the invoice type and both digests from inspection.")
+            print_json(scoped_config(slug, args.invoice, args.draft, args.source_digest, args.config_digest))
         else:
             if not args.draft:
                 raise WorkspaceError("Give the draft file.")
@@ -517,7 +600,8 @@ def main() -> int:
                 raise WorkspaceError("Inspect the invoice first and provide both source and configuration digests.")
             draft = json.loads(Path(args.draft).read_text(encoding="utf-8"))
             print_json(save(slug, args.invoice, draft, intent=args.intent, expected_revision=args.revision,
-                            source_digest=args.source_digest, config_digest=args.config_digest))
+                            source_digest=args.source_digest, config_digest=args.config_digest,
+                            dry_run=args.command == "preview"))
     except json.JSONDecodeError as error:
         print(f"Error: the draft is not valid JSON ({error}).", file=sys.stderr)
         return 1

@@ -13,6 +13,8 @@ import {
 import { loadExports, openInvoiceExport } from "./workspace-exports.js";
 import { loadInvoiceRulesStatus } from "./invoice-rules-status.js";
 
+let resumeProjectGuidelines = () => {};
+
 async function openInvoiceRules(kind, typeId = "") {
   await showTab("setup");
   if (state.tab !== "setup") return;
@@ -41,6 +43,8 @@ async function loadState(selected) {
   const data = await api("GET", "/api/state");
   state.current = selected === undefined ? data.current : selected;
   state.projects = data.projects;
+  document.getElementById("incomplete-project").hidden = !data.projects.some(
+    project => project.slug === state.current && project.guidelines_required);
   const select = document.getElementById("project-select");
   setSelectOptions(select,
     ...(state.current ? [] : [el("option", { value: "", "data-placeholder": true, text: "Choose a project" })]),
@@ -72,6 +76,7 @@ async function activateProject(slug, tab) {
   select.value = slug;
   try { await loadState(slug); }
   finally { await showTab(tab, true); }
+  resumeProjectGuidelines();
 }
 
 async function whileSwitchingProject(action) {
@@ -131,7 +136,7 @@ async function showSettingsSub(sub, force = false) {
   if (sub !== previous) { state.settingsDirty = false; state.exportDirty = false; }
   state.settingsSub = sub;
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
-    if (button.dataset.settingsSub === sub) button.setAttribute("aria-current", "page");
+    if (button.dataset.settingsSub === (sub === "sheet" ? "export" : sub)) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   for (const panel of document.querySelectorAll("[data-settings-panel]")) {
@@ -182,6 +187,12 @@ function wire() {
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
     button.addEventListener("click", () => showSettingsSub(button.dataset.settingsSub).catch((err) => notify(err.message, true)));
   }
+  document.getElementById("panel-settings").addEventListener("open-funder-sheet", () => {
+    showSettingsSub("sheet").catch(error => notify(error.message, true));
+  });
+  document.getElementById("panel-settings").addEventListener("back-to-export", () => {
+    showSettingsSub("export").catch(error => notify(error.message, true));
+  });
   const dialog = document.getElementById("new-project-dialog");
   const projectForm = document.getElementById("new-project-form");
   const projectInputs = document.getElementById("new-project-inputs");
@@ -201,10 +212,88 @@ function wire() {
     projectPropose.hidden = true;
     projectPropose.onclick = null;
     projectSubmit.hidden = false;
+    projectNeedsGuidelines = false;
+    projectCancel.disabled = false;
     updateStartingSetup();
   }
   let projectBusy = false;
-  dialog.addEventListener("cancel", event => { if (projectBusy) event.preventDefault(); });
+  let projectNeedsGuidelines = false;
+  async function addGuidelines(project, files, previous = []) {
+    projectBusy = true;
+    projectCancel.disabled = true;
+    let results;
+    try {
+      results = await uploadFiles(files, "/api/guidelines/upload", project);
+    } finally {
+      projectBusy = false;
+      projectCancel.disabled = false;
+    }
+    const combined = [...previous, ...results];
+    const failed = combined.filter(result => result.error);
+    const added = combined.length - failed.length;
+    projectNeedsGuidelines = added === 0;
+    projectCancel.disabled = false;
+    projectCancel.textContent = projectNeedsGuidelines ? "Finish later" : "Done";
+    const message = failed.length ? `${added} guideline${added === 1 ? "" : "s"} added · ${failed.length} failed` :
+        `${added} guideline${added === 1 ? "" : "s"} added`;
+    projectResult.replaceChildren(el("p", { class: "project-result-summary", text: message }));
+    if (combined.length) {
+      projectResult.append(el("ul", { class: "project-result-files" }, combined.map(result =>
+        el("li", { text: result.error ? `${result.file.name} — ${result.error}` : result.file.name }))));
+    }
+    if (failed.length) {
+      projectResult.append(el("button", { type: "button", class: "ghost", text: "Retry failed files", onclick: async event => {
+        event.currentTarget.disabled = true;
+        await addGuidelines(project, failed.map(result => result.file), combined.filter(result => !result.error));
+        (projectResult.querySelector("button") || (!projectPropose.hidden && projectPropose) || projectCancel).focus();
+      } }));
+    }
+    if (!added) {
+      const replacement = el("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true });
+      const addReplacement = el("button", { type: "button", class: "ghost", text: "Upload selected guidelines", disabled: true,
+        onclick: async event => {
+          event.currentTarget.disabled = true;
+          await addGuidelines(project, [...replacement.files]);
+          (projectResult.querySelector("button") || projectCancel).focus();
+        } });
+      replacement.addEventListener("change", () => { addReplacement.disabled = !replacement.files.length; });
+      projectResult.append(el("p", { role: "alert", text: "The project needs a guideline before setup is complete. Retry, choose another file, or finish later." }),
+        el("label", {}, "Choose different guidelines", replacement), addReplacement);
+    }
+    projectPropose.hidden = !added;
+    projectPropose.textContent = "Copy chat request";
+    if (results.some(result => !result.error)) await startRuleDetection(project);
+    if (added) {
+      try { await loadState(project); } catch (error) { notify(error.message, true); }
+      const request = `Propose invoice rules from the guidelines in project "${project}". Include the source file and page for each proposal.`;
+      projectResult.append(el("p", { class: "muted", text: "Rule detection runs in the background using Codex." }),
+        el("div", { id: "new-project-detection", role: "status", "aria-live": "polite" }));
+      projectPropose.onclick = () => copyText(request, "Request copied. Paste it into your project chat.");
+      await refreshRuleDetection(project);
+      if (state.current === project && state.tab === "setup") {
+        try { await loadSetup(); } catch (error) { notify(error.message, true); }
+      }
+    }
+  }
+
+  resumeProjectGuidelines = () => {
+    const project = state.projects.find(item => item.slug === state.current && item.guidelines_required);
+    if (!project || dialog.open) return;
+    projectNeedsGuidelines = true;
+    projectInputs.hidden = true;
+    projectInputs.inert = true;
+    projectResult.hidden = false;
+    projectSubmit.hidden = true;
+    projectCancel.textContent = "Finish later";
+    projectCancel.disabled = false;
+    projectTitle.textContent = "Add funder guidelines";
+    dialog.showModal();
+    void addGuidelines(project.slug, []);
+  };
+
+  dialog.addEventListener("cancel", event => {
+    if (projectBusy) event.preventDefault();
+  });
   dialog.addEventListener("close", resetProjectDialog);
   window.addEventListener("rule-detection", event => {
     const { project, status, message } = event.detail;
@@ -215,6 +304,7 @@ function wire() {
       onclick: () => startRuleDetection(project), text: "Retry rule detection" }));
   });
   document.getElementById("new-project-btn").addEventListener("click", async () => { if (await confirmLeave()) dialog.showModal(); });
+  document.getElementById("resume-guidelines").addEventListener("click", () => resumeProjectGuidelines());
   document.getElementById("new-project-cancel").addEventListener("click", () => dialog.close());
   document.querySelectorAll('[name="starting-setup"]').forEach(option =>
     option.addEventListener("change", updateStartingSetup));
@@ -225,6 +315,9 @@ function wire() {
       const file = source === "import" ? document.getElementById("new-project-file").files[0] : null;
       const name = document.getElementById("new-project-name").value;
       const guidelines = [...document.getElementById("new-project-guidelines").files];
+      if (!guidelines.length || guidelines.some(file => !/\.(pdf|txt|md)$/i.test(file.name))) {
+        throw new Error("Choose guideline files in PDF, text or Markdown format.");
+      }
       const submit = projectSubmit;
       const notes = document.getElementById("new-project-notes").value;
       submit.disabled = true;
@@ -236,13 +329,13 @@ function wire() {
           if (file) {
             let setup;
             try { setup = JSON.parse(await file.text()); } catch { throw new Error("The setup file could not be read."); }
-            created = await api("POST", "/api/project/import", { name, setup, notes });
+            created = await api("POST", "/api/project/import", { name, setup, notes, require_guidelines: true });
           } else {
-            const startingSetup = source === "template" ? { template: true } :
-              { copy_rules_from: source === "copy" ? document.getElementById("new-project-copy").value : "" };
-            created = await api("POST", "/api/project/create", { name, notes, ...startingSetup });
+            const startingSetup = { copy_rules_from: source === "copy" ? document.getElementById("new-project-copy").value : "" };
+            created = await api("POST", "/api/project/create", { name, notes, require_guidelines: true, ...startingSetup });
           }
           const project = created.current;
+          projectNeedsGuidelines = true;
           projectInputs.hidden = true;
           projectInputs.inert = true;
           projectSubmit.hidden = true;
@@ -255,50 +348,8 @@ function wire() {
           } catch (error) {
             notify(`Project created, but the workspace could not refresh: ${error.message}`, true);
           }
-          async function addGuidelines(files, previous = []) {
-            projectBusy = true;
-            projectCancel.disabled = true;
-            let results;
-            try {
-              results = await uploadFiles(files, "/api/guidelines/upload", project);
-            } finally {
-              projectBusy = false;
-              projectCancel.disabled = false;
-            }
-            const combined = [...previous, ...results];
-            const failed = combined.filter(result => result.error);
-            const added = combined.length - failed.length;
-            const message = !combined.length ? "You can add guidelines later in Project details." :
-              failed.length ? `${added} guideline${added === 1 ? "" : "s"} added · ${failed.length} failed` :
-                `${added} guideline${added === 1 ? "" : "s"} added`;
-            projectResult.replaceChildren(el("p", { class: "project-result-summary", text: message }));
-            if (combined.length) {
-              projectResult.append(el("ul", { class: "project-result-files" }, combined.map(result =>
-                el("li", { text: result.error ? `${result.file.name} — ${result.error}` : result.file.name }))));
-            }
-            if (failed.length) {
-              projectResult.append(el("button", { type: "button", class: "ghost", text: "Retry failed files", onclick: async event => {
-                event.currentTarget.disabled = true;
-                await addGuidelines(failed.map(result => result.file), combined.filter(result => !result.error));
-                (projectResult.querySelector("button") || (!projectPropose.hidden && projectPropose) || projectCancel).focus();
-              } }));
-            }
-            projectPropose.hidden = !added;
-            projectPropose.textContent = "Copy chat request";
-            if (results.some(result => !result.error)) await startRuleDetection(project);
-            if (added) {
-              const request = `Propose invoice rules from the guidelines in project "${project}". Include the source file and page for each proposal.`;
-              projectResult.append(el("p", { class: "muted", text: "Rule detection runs in the background using Codex." }),
-                el("div", { id: "new-project-detection", role: "status", "aria-live": "polite" }));
-              projectPropose.onclick = () => copyText(request, "Request copied. Paste it into your project chat.");
-              await refreshRuleDetection(project);
-              if (state.current === project && state.tab === "setup") {
-                try { await loadSetup(); } catch (error) { notify(error.message, true); }
-              }
-            }
-          }
-          await addGuidelines(guidelines);
-          projectCancel.focus();
+          await addGuidelines(project, guidelines);
+          (projectNeedsGuidelines ? projectResult.querySelector("button") : projectCancel)?.focus();
         });
       } finally {
         submit.disabled = false;
@@ -361,6 +412,8 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
   try {
     await loadState();
     await showTab("invoices", true);
+    if (!state.projects.length) document.getElementById("new-project-dialog").showModal();
+    else resumeProjectGuidelines();
   } catch (error) { notify(error.message, true); }
   setInterval(poll, 6000);
 })();

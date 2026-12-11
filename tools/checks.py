@@ -19,12 +19,12 @@ from common import WorkspaceError, current_project, load_config, load_json, now_
 from values import parse_amount, parse_date, plain
 
 FIELD_STATUSES = {"found", "uncertain", "not_found"}
-VERDICTS = {"pass", "fail", "unclear"}
+VERDICTS = {"pass", "fail", "unclear", "not_applicable"}
 RULE_OUTCOMES = ("passed", "failed", "unclear", "not_applicable")
 DUPLICATE_RULE = "DUPLICATE_NUMBER"
 
 
-def validate(result: dict, config: dict) -> list[str]:
+def validate(result: dict, config: dict, *, require_visual: bool = False) -> list[str]:
     problems = []
     type_ids = {t["id"] for t in config["invoice_types"]}
     if result.get("type_id") not in type_ids:
@@ -42,9 +42,40 @@ def validate(result: dict, config: dict) -> list[str]:
         problems.extend(_box_problems(f"Field '{name}'", field))
     for rule_id, verdict in (result.get("visual") or {}).items():
         if not isinstance(verdict, dict) or verdict.get("verdict") not in VERDICTS:
-            problems.append(f"Visual rule '{rule_id}' needs a verdict of pass, fail or unclear.")
+            problems.append(f"Visual rule '{rule_id}' needs a verdict of pass, fail, unclear or not_applicable.")
             continue
+        if verdict["verdict"] == "not_applicable" and not str(verdict.get("reason") or "").strip():
+            problems.append(f"Visual rule '{rule_id}' needs a reason for not_applicable.")
         problems.extend(_box_problems(f"Visual rule '{rule_id}'", verdict))
+    if require_visual:
+        applicable = [r for r in applicable_rules(result, config) if r.get("check") == "visual"]
+        suppliers = result.get("supplier_invoices")
+        if not isinstance(suppliers, list):
+            suppliers = []
+        missing = []
+        for rule in applicable:
+            if rule.get("document_scope") == "supplier_invoice" and suppliers:
+                for index, supplier in enumerate(suppliers, 1):
+                    if not isinstance(supplier, dict) or rule["id"] not in (supplier.get("visual") or {}):
+                        missing.append(f"{rule['id']} (supplier invoice {index})")
+            elif rule["id"] not in (result.get("visual") or {}):
+                missing.append(rule["id"])
+        if missing:
+            problems.append("Judge every applicable visual rule. Missing: " + ", ".join(sorted(missing)) + ".")
+    from bundles import validate_bundle
+    problems.extend(validate_bundle(result, known))
+    from rules import rule_applies
+    supplier_visual_rules = {r["id"] for r in config["rules"]
+                             if r.get("status") == "confirmed" and r.get("enabled", True)
+                             and r.get("check") == "visual" and r.get("document_scope") == "supplier_invoice"
+                             and rule_applies(r, result.get("type_id"))}
+    suppliers = result.get("supplier_invoices")
+    for index, supplier in enumerate(suppliers if isinstance(suppliers, list) else [], 1):
+        if not isinstance(supplier, dict) or not isinstance(supplier.get("visual", {}), dict):
+            continue
+        unknown = set(supplier.get("visual", {})) - supplier_visual_rules
+        if unknown:
+            problems.append(f"Supplier invoice {index}: unknown supplier-scoped visual rules: {', '.join(sorted(unknown))}.")
     return problems
 
 
@@ -90,7 +121,7 @@ def apply_rule(rule: dict, result: dict, fields: dict, project: dict) -> dict:
         if not verdict:
             outcome, message = "unclear", "Not judged in this check."
         else:
-            outcome = {"pass": "passed", "fail": "failed", "unclear": "unclear"}[verdict["verdict"]]
+            outcome = {"pass": "passed", "fail": "failed", "unclear": "unclear", "not_applicable": "not_applicable"}[verdict["verdict"]]
             message = verdict.get("reason", "")
             if verdict.get("box"):
                 evidence = {"page": verdict.get("page"), "box": verdict["box"]}
@@ -99,23 +130,46 @@ def apply_rule(rule: dict, result: dict, fields: dict, project: dict) -> dict:
         field = fields.get(name) or {}
         if field.get("box"):
             evidence = {"page": field.get("page"), "box": field["box"]}
-        if check == "required":
+        if field.get("status") == "uncertain":
+            outcome, message = "unclear", f"{name} was read but is uncertain."
+        elif check == "required":
             if value is None:
                 outcome, message = "failed", f"{name} was not found."
-            elif field.get("status") == "uncertain":
-                outcome, message = "unclear", f"{name} was read but is uncertain."
         elif value is None:
             outcome, message = "not_applicable", f"{name} is empty, so this rule does not apply."
         elif check == "regex":
             if not re.fullmatch(str(rule.get("value", "")), str(value).strip()):
                 outcome, message = "failed", f"{name} '{value}' does not have the expected format."
         elif check == "range":
-            number = parse_amount(value)
-            low, high = (parse_amount(part) for part in str(rule.get("value", ",")).split(",")[:2])
+            from values import parse_decimal, parse_rate
+            number = parse_decimal(value)
+            bounds = str(rule.get("value", ",")).split(",")
+            low, high = (parse_decimal(part) for part in (bounds + ["", ""])[:2])
+            limit_currency = str(rule.get("currency") or "").upper()
             if number is None:
                 outcome, message = "unclear", f"{name} '{value}' is not a number."
-            elif (low is not None and number < low) or (high is not None and number > high):
-                outcome, message = "failed", f"{name} {number:g} is outside {rule.get('value')}."
+            elif limit_currency:
+                currency_field = fields.get(project.get("_currency_field") or "currency") or {}
+                source_currency = str(_field_value(fields, project.get("_currency_field") or "currency") or "").strip().upper()
+                local = str(project.get("currency") or "").strip().upper()
+                reporting = str(project.get("reporting_currency") or "EUR").strip().upper()
+                review_currency = (result.get("review") or {}).get("paid_in_reporting_currency")
+                if isinstance(review_currency, bool):
+                    source_currency = reporting if review_currency else local
+                elif source_currency in {"FCFA", "CFA", "F CFA"} and local in {"XAF", "XOF"}:
+                    source_currency = local
+                rate = parse_rate(project.get("exchange_rate"))
+                if (not isinstance(review_currency, bool) and currency_field.get("status") == "uncertain") or not source_currency:
+                    outcome, message = "unclear", "The invoice currency could not be confirmed."
+                elif source_currency != limit_currency:
+                    if not local or local == reporting or not rate or rate <= 0 or {source_currency, limit_currency} != {local, reporting}:
+                        outcome, message = "unclear", f"No exchange rate is configured for {source_currency} and {limit_currency}."
+                    elif source_currency == local:
+                        number /= rate
+                    else:
+                        number *= rate
+            if outcome == "passed" and number is not None and ((low is not None and number < low) or (high is not None and number > high)):
+                outcome, message = "failed", f"{name} {number:g} {limit_currency} is outside {rule.get('value')}."
         elif check == "enum":
             allowed = [plain(v) for v in str(rule.get("value", "")).split(",") if v.strip()]
             if plain(value) not in allowed:
@@ -168,15 +222,44 @@ def reviewed_findings(result: dict, findings: list[dict]) -> list[dict]:
     return reviewed
 
 
+def duplicate_number_key(number, type_id: str, config: dict) -> str:
+    """Normalize numeric funds-request numbers without changing other identifiers."""
+    normalized = plain(number)
+    is_funds_request = any(
+        field.get("type_id") == type_id and field.get("name") == "invoice_number"
+        and "funds request" in (field.get("label") or "").lower()
+        for field in config.get("fields", [])
+    )
+    if is_funds_request and normalized.isascii() and normalized.isdigit():
+        return "funds-request:" + (normalized.lstrip("0") or "0")
+    return normalized
+
+
+def applicable_rules(result: dict, config: dict) -> list[dict]:
+    """Confirmed rules in use for the result's type and enabled fields."""
+    from expenses import switched_off
+
+    from rules import rule_applies
+    off = switched_off(config, result.get("type_id"))
+    return [r for r in config["rules"]
+            if r.get("status") == "confirmed" and r.get("enabled", True)
+            and rule_applies(r, result.get("type_id"))
+            and not (r.get("field") and r.get("field") in off)]
+
+
 def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> dict:
-    fields = final_fields(result)
-    project = config["project"]
-    rules = [r for r in config["rules"]
-             if r.get("status") == "confirmed" and r.get("enabled", True)
-             and r.get("type_id") in (result.get("type_id"), "ALL")]
+    from expenses import export_map, switched_off
+    off = switched_off(config, result.get("type_id"))
+    fields = {name: field for name, field in final_fields(result).items() if name not in off}
+    project = dict(config["project"])
+    project["_currency_field"] = export_map(config, result.get("type_id")).get("currency") or "currency"
+    rules = applicable_rules(result, config)
     outcomes = [apply_rule(rule, result, fields, project) for rule in rules]
+    from bundles import apply_supplier_rules, consistency_findings
+    outcomes = apply_supplier_rules(outcomes, rules, result, project, apply_rule)
+    outcomes.extend(consistency_findings(result))
     number = _field_value(fields, "invoice_number")
-    others = duplicates.get(plain(number), []) if number else []
+    others = duplicates.get(duplicate_number_key(number, result.get("type_id"), config), []) if number else []
     others = [i for i in others if i != result.get("invoice")]
     if others:
         outcomes.append({"rule_id": DUPLICATE_RULE, "name": "Invoice number used only once", "severity": "warning",
@@ -204,15 +287,17 @@ def record_for_display(stored: dict | None) -> dict | None:
     result = {k: v for k, v in stored.items() if k not in ("pending_recheck", "_pending_effects")}
     if "rule_results" in result:
         result["rule_results"] = reviewed_findings(result, result["rule_results"])
-        result["rules_checked"] = sum(o["rule_id"] != DUPLICATE_RULE for o in result["rule_results"])
+        result["rules_checked"] = sum(o["rule_id"] != DUPLICATE_RULE and not o["rule_id"].startswith("BUNDLE_CONSISTENCY_")
+                                      for o in result["rule_results"])
         if not result["rules_checked"]:
             result["status"] = "no applicable rules"
     return result
 
 
-def checked_result(slug: str, result: dict) -> dict:
+def checked_result(slug: str, result: dict, *, require_visual: bool = False) -> dict:
+    from expenses import switched_off  # expenses reads corrected values from this module
     config = load_config(slug)
-    problems = validate(result, config)
+    problems = validate(result, config, require_visual=require_visual)
     if problems:
         raise WorkspaceError("The result file needs fixing:\n- " + "\n- ".join(problems))
     # Evaluate the incoming reading in memory. It must not temporarily replace
@@ -228,9 +313,11 @@ def checked_result(slug: str, result: dict) -> dict:
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' cannot be read. Resolve it before checking.") from error
         if not isinstance(other, dict):
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' is invalid. Resolve it before checking.")
-        number = _field_value(final_fields(other), "invoice_number")
+        hidden = switched_off(config, other.get("type_id"))
+        number = None if "invoice_number" in hidden else _field_value(final_fields(other), "invoice_number")
         if number:
-            duplicates.setdefault(plain(number), []).append(path.stem)
+            key = duplicate_number_key(number, other.get("type_id"), config)
+            duplicates.setdefault(key, []).append(path.stem)
     return result | evaluate(result, config, duplicates)
 
 

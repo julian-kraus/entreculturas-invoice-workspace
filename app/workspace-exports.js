@@ -139,7 +139,7 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
   if (confirmedRow && !data.confirmed_row) container.append(exportMessage("Confirm the invoice review to copy its spreadsheet row."));
 }
 
-// The invoice's rows in the column order of the layout last chosen under Settings → Funder sheet.
+// The invoice's rows in the column order of the layout last chosen under Settings → Export → Funder sheet.
 async function copyConfirmedRows(id, project, fallback) {
   const { layouts } = await api("GET", "/api/exports", undefined, project);
   const saved = localStorage.getItem(`export-layout:${project}`);
@@ -179,7 +179,7 @@ export function openInvoiceExport(trigger) {
 }
 
 function invoiceExports(invoices, project) {
-  const title = el("h3", { text: "Individual invoice" });
+  const title = el("h3", { text: "Individual invoice results" });
   if (!invoices.length) {
     return { section: el("section", { class: "card" }, title,
       exportMessage("Check an invoice to export its results or confirm its review to copy its spreadsheet row.")) };
@@ -203,7 +203,8 @@ function invoiceExports(invoices, project) {
   const invoiceControl = select ? el("label", { for: "export-invoice", class: "export-invoice-label" }, "Checked invoice", select) :
     el("p", { class: "muted", text: `Checked invoice: ${invoices[0].file}` });
   return {
-    section: el("section", { class: "card" }, title, invoiceControl, options),
+    section: el("section", { class: "card" }, title,
+      exportMessage("Download findings and extracted values as a CSV, or copy the results."), invoiceControl, options),
     loadSelected,
   };
 }
@@ -241,12 +242,66 @@ function historyExportOptions(entries, project) {
     el("div", { class: "action-row" }, download), el("ul", { class: "history" }, rows));
 }
 
+function feedbackSummary(counts) {
+  const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  return [plural(counts.reviewed_invoices, "reviewed invoice", "reviewed invoices"),
+    plural(counts.corrected_fields, "corrected value", "corrected values"),
+    plural(counts.overridden_rules, "changed finding", "changed findings"),
+    plural(counts.learnings, "tip", "tips"),
+    `${plural(counts.proposals, "suggested change", "suggested changes")} (${counts.approved_proposals} approved)`].join(" · ");
+}
+
+function feedbackExport(project) {
+  const status = el("p", { class: "muted small", role: "status", text: "Counting reviews…" });
+  api("GET", "/api/feedback/summary", undefined, project)
+    .then(counts => { status.textContent = `In the file now: ${feedbackSummary(counts)}.`; })
+    .catch(error => { status.textContent = error.message; });
+  return el("section", { class: "card" }, el("h3", { text: "Review feedback for the developers" }),
+    exportMessage("One file with correction categories, rule outcomes, suggestions and activity counts, so the developers can see where the assistant needs to improve."),
+    exportMessage("Invoice names are replaced by codes. Free-form notes, reasons, summaries, tips and descriptions are left out. Pseudonymous identifiers, dates and value shapes remain and may be sensitive. Review the file before sharing."),
+    status,
+    el("details", {}, el("summary", { text: "What's in the file" }),
+      el("ul", { class: "small" }, [
+        "Invoices: type, check result and how many values and findings the reviewer changed.",
+        "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
+        "Rule reviews: what the assistant decided and the final decision.",
+        "Rules and tips: coded identifiers, rule invoice types, statuses and who suggested them; tip text is omitted.",
+        "Suggested changes: identifiers, decisions and correction categories.",
+        "History: timestamps, roles and actions; free-form details are omitted.",
+      ].map(text => el("li", { text })))),
+    el("div", { class: "action-row" }, downloadLink("Download feedback file", "/api/export/feedback.json", project)));
+}
+
 function historyExports(project) {
   const options = el("div");
   const history = el("details", { ontoggle: () => {
     if (history.open) void loadProjectHistory(options, project, entries => historyExportOptions(entries, project));
   } }, el("summary", { text: "Select history entries" }), options);
   return el("section", { class: "card" }, el("h3", { text: "Project history" }), history);
+}
+
+function feedbackExports(project) {
+  const details = el("details");
+  const preview = el("div", { class: "export-options" });
+  details.append(el("summary", { text: "Preview feedback counts" }), preview);
+  details.addEventListener("toggle", async () => {
+    if (!details.open) return;
+    const loading = el("p", { role: "status", text: "Loading feedback counts…" });
+    preview.replaceChildren(loading);
+    try {
+      const feedback = await api("GET", "/api/export/feedback", undefined, project);
+      if (!loading.isConnected || state.current !== project || !details.open) return;
+      const content = JSON.stringify(feedback, null, 2) + "\n";
+      preview.replaceChildren(
+        el("pre", { text: content }),
+        button("Download feedback counts", () => downloadText(content, "application/json;charset=utf-8", "feedback-counts.json")));
+    } catch (error) {
+      if (loading.isConnected) loading.textContent = error.message;
+    }
+  });
+  return el("section", { class: "card" }, el("h3", { text: "Feedback counts" }),
+    exportMessage("Preview the complete file before sharing. It contains aggregate counts of confirmed reviews, corrections, tips, proposals and history entries. It excludes names, invoice details, correction values and history text. Counts can still be sensitive."),
+    details);
 }
 
 export async function loadExports() {
@@ -273,16 +328,19 @@ export async function loadExports() {
   panel.replaceChildren(
     el("section", { class: "card" }, el("h3", { text: "Project results" }),
       exportMessage(errorMessage || (invoices.length
-        ? "One Excel workbook with the project's checked invoices, findings and extracted values."
+        ? "One Excel workbook with checked invoices, findings and extracted values. Funder sheet column settings do not affect it."
         : "Check an invoice to create the project workbook.")),
       el("div", { class: "action-row" }, reportButton)),
     invoiceOptions?.section,
+    el("section", { class: "card" }, el("h3", { text: "Funder sheet" }),
+      exportMessage("Choose columns for confirmed invoices and expense lines, then copy or download as Excel or CSV. These columns apply only to the funder sheet."),
+      button("Configure funder sheet", event => event.currentTarget.dispatchEvent(new CustomEvent("open-funder-sheet", { bubbles: true })))),
     el("section", { class: "card" }, el("h3", { text: "Project setup" }),
       exportMessage("Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips."),
       el("div", { class: "action-row" },
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
         workbookButton("Download setup workbook", "/api/export/setup.xlsx", project))),
-    historyExports(project));
+    feedbackExports(project), feedbackExport(project), historyExports(project));
   await invoiceOptions?.loadSelected?.();
 }

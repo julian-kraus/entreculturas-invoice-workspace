@@ -14,12 +14,14 @@ import sys
 import zipfile
 from pathlib import Path
 
-from common import WorkspaceError, current_project, load_config, log, now_iso, print_json, project_dir, save_json
+from common import (
+    WorkspaceError, current_project, load_config, log, now_iso, print_json, project_dir, retired_ids, save_json,
+)
 from review_lock import review_lock
-from rules import CHECKS
+from rules import CHECKS, validate_scope_and_check
 
 MAX_BYTES = 10 * 1024 * 1024
-RULE_KEYS = ("type_id", "name", "check", "field", "value", "severity", "description", "hint", "source", "reason", "enabled")
+RULE_KEYS = ("type_id", "type_ids", "currency", "document_scope", "name", "check", "field", "value", "severity", "description", "hint", "source", "reason", "enabled")
 
 
 def export_bytes(slug: str) -> bytes:
@@ -75,23 +77,21 @@ def import_rules(slug: str, path: Path) -> dict:
             kind = rule.get("check")
             type_id = rule.get("type_id")
             if any(key in rule and rule[key] is not None and not isinstance(rule[key], str)
-                   for key in RULE_KEYS if key != "enabled"):
+                   for key in RULE_KEYS if key not in ("enabled", "type_ids")):
                 problems.append(f"{label}: rule properties must be text")
                 continue
             if "enabled" in rule and not isinstance(rule["enabled"], bool):
                 problems.append(f"{label}: enabled must be true or false")
                 continue
-            if type_id not in types:
-                problems.append(f"{label}: invoice type {type_id!r} is missing")
-            elif kind not in CHECKS:
-                problems.append(f"{label}: unsupported check {kind!r}")
-            elif kind != "visual" and type_id != "ALL" and (type_id, rule.get("field")) not in fields:
-                problems.append(f"{label}: field {rule.get('field')!r} is missing")
+            try:
+                validate_scope_and_check(rule, config)
+            except WorkspaceError as error:
+                problems.append(f"{label}: {error}")
         if problems:
             raise WorkspaceError("Add the required invoice types and fields before importing:\n- " + "\n- ".join(problems))
         rules = config["rules"]
         known = {fingerprint(r) for r in rules}
-        taken = {r["id"] for r in rules}
+        taken = {r["id"] for r in rules} | retired_ids(slug)
         added, skipped = [], 0
         for rule in payload["rules"]:
             key = fingerprint(rule)

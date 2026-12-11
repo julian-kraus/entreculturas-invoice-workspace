@@ -147,6 +147,68 @@ export function askConfirm(message, yesLabel = "Leave without saving") {
   });
 }
 
+const DELETE_WHAT = { invoice: "invoice", guideline: "guideline", rule: "rule", invoice_type: "invoice type",
+  field: "field", tip: "tip" };
+
+function sentenceList(title, lines) {
+  return lines.length ? [el("p", { class: "small", text: title }), el("ul", { class: "small" }, lines.map((text) => el("li", { text })))] : [];
+}
+
+// Ask the server what deleting this item takes, show it, and delete only after an explicit yes.
+// Resolves to "deleted", "switch-off" (blocked; staff chose to switch the item off) or null.
+export async function confirmDelete(kind, id, { trigger } = {}) {
+  const project = state.current;
+  const query = new URLSearchParams({ kind, id });
+  const impact = await api("GET", `/api/delete/impact?${query}`, undefined, project);
+  const what = DELETE_WHAT[kind];
+  const titleId = `delete-title-${Math.random().toString(36).slice(2)}`;
+  const error = el("p", { class: "dialog-error", role: "alert" });
+  const blocked = impact.blocked.length > 0;
+  const heading = el("h2", { id: titleId, text: blocked ? `The ${what} "${impact.name}" can't be deleted` : `Delete the ${what} "${impact.name}"?` });
+  const tick = el("input", { type: "checkbox" });
+  const yes = el("button", { type: "button", class: "primary danger", text: "Delete" });
+  const no = el("button", { type: "button", class: "ghost", text: blocked ? "Close" : "Cancel" });
+  const switchOff = el("button", { type: "button", class: "primary", text: "Switch it off instead" });
+  const body = blocked
+    ? [el("ul", {}, impact.blocked.map((text) => el("li", { text }))),
+      impact.offer_switch_off ? el("p", { class: "small muted", text: "Switching it off keeps everything as it is and you can switch it on again at any time." }) : ""]
+    : [...sentenceList("This also removes:", impact.also_deleted), ...sentenceList("This stays:", impact.kept),
+      el("p", { class: "small muted", text: "History records the deletion. You can't undo it on this page." }),
+      impact.needs_checkbox ? el("label", { class: "delete-confirm" }, tick, `I understand that this deletes the ${what} and everything listed above.`) : ""];
+  const actions = el("div", { class: "row-end" }, no, blocked ? (impact.offer_switch_off ? switchOff : "") : yes);
+  const dialog = el("dialog", { class: "wide delete-dialog", "aria-labelledby": titleId }, heading, ...body, error, actions);
+  yes.disabled = impact.needs_checkbox;
+  tick.onchange = () => { yes.disabled = !tick.checked; };
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    let answer = null;
+    let busy = false;
+    dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (trigger?.isConnected) trigger.focus();
+      resolve(answer);
+    }, { once: true });
+    no.onclick = () => dialog.close();
+    switchOff.onclick = () => { answer = "switch-off"; dialog.close(); };
+    yes.onclick = async () => {
+      yes.disabled = no.disabled = busy = true;
+      error.textContent = "";
+      try {
+        await api("POST", "/api/delete", { kind, id, expected: impact.expected, confirmed: impact.needs_checkbox ? tick.checked : false }, project);
+        answer = "deleted";
+        dialog.close();
+      } catch (problem) {
+        error.textContent = problem.message;
+        busy = no.disabled = false;
+        yes.disabled = impact.needs_checkbox && !tick.checked;
+      }
+    };
+    dialog.showModal();
+    (blocked ? (impact.offer_switch_off ? switchOff : no) : (impact.needs_checkbox ? tick : no)).focus();
+  });
+}
+
 export function hasUnsavedChanges() {
   return state.setupDirty || state.inboxBusy || state.reviewDirty || state.settingsDirty || state.exportDirty;
 }
@@ -256,5 +318,15 @@ export async function startRuleDetection(project) {
       if (detectionJobs.get(project)?.status !== "running")
         announceDetection(project, { status: "failed", message: error.message });
     }
+  }
+}
+
+export async function dismissRuleDetectionFailure(project) {
+  if (!project || state.current !== project) return;
+  try {
+    const result = await api("POST", "/api/rule-detection/dismiss", {}, project);
+    if (state.current === project) announceDetection(project, result);
+  } catch (error) {
+    if (state.current === project) announceDetection(project, { status: "failed", message: error.message });
   }
 }

@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, clone, compareLabels, confirmLeave, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
+  api, askConfirm, button, clone, compareLabels, confirmDelete, confirmLeave, dismissRuleDetectionFailure, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
 
 const CHECK_LABEL = {
@@ -43,6 +43,7 @@ const openSetupItems = new Set();
 let guidelineUploadResults = null;
 let pendingDetectionRefresh = null;
 let detectionRefreshRunning = false;
+let detectionStatus = null;
 
 function setupNotice(text, failed = false, unapplied = []) {
   const notice = document.getElementById("setup-notice");
@@ -63,6 +64,7 @@ export function clearSetup() {
   document.getElementById("rule-detection-status")?.remove();
   loadedProject = null;
   pendingDetectionRefresh = null;
+  detectionStatus = null;
   state.draft = null;
   state.editRule = null;
   document.getElementById("inbox-count").textContent = "";
@@ -177,6 +179,7 @@ export function renderSetup() {
     queueMicrotask(() => reconcileDetection());
   }
   const count = pendingCount();
+  renderDetectionStatus();
   const inboxTab = document.querySelector('[data-sub="inbox"]');
   inboxTab.hidden = count === 0;
   if (!count && state.setupSub === "inbox") state.setupSub = "rules";
@@ -241,47 +244,62 @@ function guidelinesView() {
     el("h3", { text: "Funder guidelines" }),
     el("p", { class: "muted small", text: "Added guidelines are sent to Codex using your signed-in plan to detect proposed rules." }),
     el("div", { class: "guideline-upload-results" }, guidelineUploadResults),
-    files.length ? el("ul", {}, files.map(name => el("li", { text: name }))) :
+    files.length ? el("ul", { class: "guideline-files" }, files.map(name => el("li", {}, el("span", { text: name }), deleteButton("guideline", name, name)))) :
       el("p", { class: "muted", text: state.config.rules.length ? "This setup contains rules. Add the source guidelines here so staff can verify them." : "Add the project guidelines, then ask the assistant to propose rules." }),
     el("div", { class: "action-row" }, picker, button("Add guidelines", () => picker.click()),
       files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${project}". Include the source (file and page, or project information) for each proposal.`) : null));
 }
 
-window.addEventListener("rule-detection", async event => {
-  const { project, status, message } = event.detail;
-  if (project !== loadedProject || state.tab !== "setup") return;
+function renderDetectionStatus() {
+  if (!detectionStatus || !loadedProject || state.tab !== "setup") return;
+  const { status, message } = detectionStatus;
+  const count = pendingCount();
   let box = document.getElementById("rule-detection-status");
-  if (status === "idle" || message) {
-    if (!box) {
-      box = el("div", { id: "rule-detection-status", class: "setup-notice", role: "status", "aria-live": "polite" });
-      document.getElementById("setup-notice").after(box);
-    }
-    box.classList.toggle("error", status === "failed");
-    if (status === "idle") {
-      const hasGuidelines = (state.config.guidelines || []).length > 0;
-      box.replaceChildren(el("p", { text: hasGuidelines
-        ? "Check the added guidelines for rules using Codex."
-        : "Add guidelines to check them for rules." }));
-      if (hasGuidelines) {
-        const start = button("Check rules from guidelines", async () => {
-          if (project !== loadedProject || project !== state.current || state.tab !== "setup") return;
-          start.disabled = true;
-          await startRuleDetection(project);
-        });
-        box.append(start);
-      } else {
-        box.append(button("Add guidelines", () => document.querySelector('[data-sub="project"]')?.click()));
-      }
-    } else {
-      box.replaceChildren(el("p", { text: message }));
-    }
-    if (status === "failed") box.append(button("Retry rule detection", () => startRuleDetection(project)));
-    if (status === "completed" && event.detail.count > 0) {
-      box.append(button("Open Inbox", () => document.querySelector('[data-sub="inbox"]')?.click()));
-    }
-  } else {
+  // A completed run's count is historical. Inbox state is the live source of
+  // what still needs review, including proposals added through other paths.
+  if ((status === "completed" && !count) || (status !== "idle" && status !== "completed" && !message)) {
     box?.remove();
+    return;
   }
+  if (!box) {
+    box = el("div", { id: "rule-detection-status", class: "setup-notice", role: "status", "aria-live": "polite" });
+    document.getElementById("setup-notice").after(box);
+  }
+  box.classList.toggle("error", status === "failed");
+  if (status === "idle") {
+    const hasGuidelines = (state.config.guidelines || []).length > 0;
+    box.replaceChildren(el("p", { text: hasGuidelines
+      ? "Check the added guidelines for rules using Codex."
+      : "Add guidelines to check them for rules." }));
+    if (hasGuidelines) {
+      const project = loadedProject;
+      const start = button("Check rules from guidelines", async () => {
+        if (project !== loadedProject || project !== state.current || state.tab !== "setup") return;
+        start.disabled = true;
+        await startRuleDetection(project);
+      });
+      box.append(start);
+    } else {
+      box.append(button("Add guidelines", () => document.querySelector('[data-sub="project"]')?.click()));
+    }
+  } else if (status === "completed") {
+    box.replaceChildren(el("p", { text: `${count} proposed ${count === 1 ? "rule or change awaits" : "rules or changes await"} review in the Inbox.` }),
+      button("Open Inbox", () => document.querySelector('[data-sub="inbox"]')?.click()));
+  } else {
+    box.replaceChildren(el("p", { text: message }));
+    if (status === "failed") {
+      const project = loadedProject;
+      box.append(button("Retry rule detection", () => startRuleDetection(project)),
+        button("Dismiss", () => dismissRuleDetectionFailure(project)));
+    }
+  }
+}
+
+window.addEventListener("rule-detection", async event => {
+  const { project, status } = event.detail;
+  if (project !== loadedProject || state.tab !== "setup") return;
+  detectionStatus = event.detail;
+  renderDetectionStatus();
   if (status === "completed") {
     pendingDetectionRefresh = project;
     await reconcileDetection();
@@ -300,6 +318,7 @@ async function reconcileDetection() {
     state.config.pending_changes = config.pending_changes;
     state.draft.rules = clone(config.rules);
     state.draft.pending_changes = clone(config.pending_changes);
+    renderDetectionStatus();
     if (state.setupSub === "inbox" && !state.editRule) {
       const active = document.activeElement;
       const body = document.getElementById("setup-body");
@@ -339,29 +358,61 @@ function ruleInputs(rule, onChange, inbox = false) {
       rule.severity = value;
       onChange?.();
     });
-    const type = input("type_id", el("select", {}, el("option", { value: "ALL", text: "Every invoice type" }), typeOptions(false)));
-    type.value = rule.type_id;
+    const types = el("fieldset", { class: "rule-type-scope" }, el("legend", { text: "Invoice types" }));
+    const currentTypes = () => rule.type_ids?.length ? rule.type_ids : [rule.type_id];
+    const all = el("input", { type: "checkbox", checked: currentTypes().includes("ALL") });
+    const selections = state.draft.invoice_types.map(item => {
+      const checkbox = el("input", { type: "checkbox", value: item.id, checked: currentTypes().includes(item.id) });
+      return { item, checkbox };
+    });
+    function updateScope() {
+      const selected = selections.filter(row => row.checkbox.checked).map(row => row.item.id);
+      rule.type_ids = all.checked ? ["ALL"] : selected;
+      rule.type_id = rule.type_ids[0] || "";
+      selections.forEach(row => { row.checkbox.disabled = all.checked; });
+      rule.field = "";
+      showCheckFields();
+      onChange?.();
+    }
+    all.addEventListener("change", updateScope);
+    for (const row of selections) row.checkbox.addEventListener("change", updateScope);
+    selections.forEach(row => { row.checkbox.disabled = all.checked; });
+    types.append(el("label", { class: "inline-control" }, all, "Every invoice type"),
+      ...selections.map(row => el("label", { class: "inline-control" }, row.checkbox, row.item.name)));
     const fields = el("div", { class: "grid2" });
     function showCheckFields() {
       fields.replaceChildren();
       fields.hidden = rule.check === "visual";
       if (fields.hidden) return;
-      const options = state.draft.fields.filter(f => rule.type_id === "ALL" || f.type_id === rule.type_id);
+      const targets = currentTypes().includes("ALL") ? state.draft.invoice_types.map(t => t.id) : currentTypes();
+      const fieldsFor = typeId => {
+        const own = state.draft.fields.filter(field => field.type_id === typeId);
+        return [...own, ...(state.config.standard_fields || []).filter(field => !own.some(item => item.name === field.name))];
+      };
+      const candidates = targets.length ? fieldsFor(targets[0]) : [];
+      const options = candidates.filter(field => targets.every(typeId =>
+        fieldsFor(typeId).some(other => other.name === field.name)));
       const field = input("field", el("select", { required: true }, el("option", { value: "", "data-placeholder": true, text: "Choose a field" }),
         options.map(f => el("option", { value: f.name, text: `${f.label} (${f.name})` }))));
       field.value = rule.field || "";
       fields.append(el("label", {}, "Field", field));
       const label = { range: "Range (min,max)", enum: "Allowed values (comma separated)", regex: "Pattern" }[rule.check];
       if (label) fields.append(el("label", {}, label, input("value", el("input", { value: rule.value || "" }))));
+      if (rule.check === "range") fields.append(el("label", {}, "Limit currency (optional)", input("currency",
+        el("input", { value: rule.currency || "", maxlength: 3, placeholder: "EUR" }))));
     }
     check.addEventListener("change", () => {
       showCheckFields();
       if (inbox) settings.querySelector("summary").textContent = `Check settings · ${CHECK_LABEL[rule.check]}`;
     });
-    type.addEventListener("change", () => { rule.field = ""; showCheckFields(); onChange?.(); });
     showCheckFields();
+    const documentScope = input("document_scope", el("select", {},
+      el("option", { value: "bundle", text: "Whole document bundle" }),
+      el("option", { value: "supplier_invoice", text: "Each supplier invoice" })));
+    documentScope.value = rule.document_scope || "bundle";
     return el("div", { class: "rule-check-settings" },
-      el("div", { class: "grid2" }, el("label", {}, "Invoice type", type), el("label", {}, "How it is checked", check), severity),
+      types, el("div", { class: "grid2" }, el("label", {}, "How it is checked", check), severity,
+        el("label", {}, "Apply to", documentScope)),
       fields, el("label", { class: "inline-control" }, input("enabled", el("input", { type: "checkbox", checked: rule.enabled !== false })), "In use"));
   }
   const settings = inbox ? el("details", { class: "rule-check-disclosure" }, el("summary", {
@@ -379,7 +430,7 @@ function ruleInputs(rule, onChange, inbox = false) {
 function ruleEditor(rule) {
   const bar = saveBar("rules", rule);
   const original = state.config.rules.find(saved => saved.id === rule.id);
-  const inputs = ["name", "description", "hint", "type_id", "check", "severity", "field", "value", "source", "enabled"];
+  const inputs = ["name", "description", "hint", "type_id", "type_ids", "document_scope", "currency", "check", "severity", "field", "value", "source", "enabled"];
   const value = (entry, key) => key === "enabled" ? entry.enabled !== false : String(entry[key] ?? "");
   function updateActions() {
     state.setupDirty = inputs.some(key => value(rule, key) !== value(original, key));
@@ -397,8 +448,10 @@ function typeName(type) {
 }
 
 function matchesType(type) {
-  return !state.typeFilter || type === state.typeFilter || type === "ALL";
+  return !state.typeFilter || type === state.typeFilter || type === "ALL" || (Array.isArray(type) && (type.includes("ALL") || type.includes(state.typeFilter)));
 }
+function ruleScope(rule) { return rule.type_ids?.length ? rule.type_ids : rule.type_id; }
+function ruleScopeName(rule) { const scope = ruleScope(rule); return Array.isArray(scope) ? scope.map(typeName).join(", ") : typeName(scope); }
 
 function entryPart(kind) { return kind === "rule" ? "rules" : "pending_changes"; }
 function entryKey(kind, id) { return `${kind}/${id}`; }
@@ -551,8 +604,79 @@ async function decideInbox(entries, approve, batch, trigger) {
 
 function decisionButtons(item, kind) {
   const decide = (approve, e) => decideInbox([{ kind, item }], approve, false, e.currentTarget);
+  const original = kind === "rule" && state.config.rules.find(rule => rule.id === item.id);
   return el("div", { class: "action-row", role: "group", "aria-label": item.name || item.target_name || item.id },
+    original ? deleteButton("rule", original, original.name || "this rule") : null,
     button("Reject", e => decide(false, e)), button(kind === "rule" ? "Confirm" : "Approve", e => decide(true, e), "primary"));
+}
+
+const PART_OF = { rule: "rules", invoice_type: "invoice_types", field: "fields", tip: "learnings" };
+const IN_USE_KEY = { rules: "enabled", invoice_types: "enabled", fields: "enabled", learnings: "active" };
+
+function isOff(part, item) { return item[IN_USE_KEY[part]] === false; }
+
+// Off items go to the end of their list, keeping their order otherwise.
+function onFirst(part, items) {
+  return [...items.filter(item => !isOff(part, item)), ...items.filter(item => isOff(part, item))];
+}
+
+function setupIdle() {
+  if (!state.setupDirty) return true;
+  notify("Save or discard your changes first.", true);
+  return false;
+}
+
+// Switch one item on or off and save it straight away, like ticking "In use" and saving.
+async function saveInUse(part, id, inUse, trigger) {
+  const project = loadedProject;
+  if (!setupIdle() || project !== state.current) return;
+  const value = clone(state.config[part]);
+  const item = value.find(entry => entry.id === id);
+  if (!item) return;
+  item[IN_USE_KEY[part]] = inUse;
+  if (trigger) trigger.disabled = true;
+  try {
+    await api("PUT", `/api/config/${part}`, { value, expected: state.config[part] }, project);
+    notify(inUse ? "Switched on." : "Switched off. You can switch it on again at any time.");
+    await loadSetup();
+  } catch (error) {
+    notify(error.message, true);
+    if (trigger?.isConnected) trigger.disabled = false;
+  }
+}
+
+function deleteButton(kind, item, label, text = "Delete") {
+  const project = loadedProject;
+  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog",
+    "aria-label": `${text} ${label}`, text, onclick: async event => {
+      const trigger = event.currentTarget;
+      if (!setupIdle() || project !== state.current) return;
+      try {
+        const answer = await confirmDelete(kind, item.id ?? item, { trigger });
+        if (project !== state.current || state.tab !== "setup") return;
+        if (answer === "switch-off") {
+          await saveInUse(PART_OF[kind], item.id, false);
+          document.querySelector(`[aria-label="${CSS.escape(`Switch on ${label}`)}"]`)?.focus();
+        }
+        if (answer === "deleted") {
+          notify(`Deleted "${label}".`);
+          await loadSetup();
+          document.querySelector(`[data-sub="${CSS.escape(state.setupSub)}"]`)?.focus();
+        }
+      } catch (error) { notify(error.message, true); }
+    } });
+}
+
+function switchOnButton(part, item, label) {
+  return el("button", { type: "button", class: "ghost", "aria-label": `Switch on ${label}`, text: "Switch on",
+    onclick: event => saveInUse(part, item.id, true, event.currentTarget) });
+}
+
+function itemHead(part, kind, item, label, ...extra) {
+  const off = isOff(part, item);
+  return el("div", { class: "head" }, el("div", { class: "item-title" }, el("b", { text: label }), ...extra,
+    off ? el("span", { class: "pill off", text: "Off" }) : null),
+    el("div", { class: "action-row" }, off ? switchOnButton(part, item, label) : null, deleteButton(kind, item, label)));
 }
 
 function rowError(kind, id) {
@@ -599,7 +723,7 @@ function ruleRow(rule) {
     const original = state.config.rules.find(item => item.id === rule.id);
     const details = el("div", { class: "setup-row-details" },
       rule.reason ? el("p", { text: rule.reason }) : null, ruleInputs(rule, inboxEdited, true), rowError("rule", rule.id));
-    return setupRow(original.name || original.id, `New rule · ${typeName(original.type_id)}`, details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
+    return setupRow(original.name || original.id, `New rule · ${ruleScopeName(original)}`, details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
   }
   const edit = button("Edit rule", () => {
     state.editRule = rule.id;
@@ -614,14 +738,18 @@ function ruleRow(rule) {
     rule.hint ? el("p", { text: `Where to look: ${rule.hint}` }) : null,
     el("p", { class: "muted small", text: [CHECK_LABEL[rule.check], rule.field, rule.value,
       rule.severity === "warning" ? "Warning" : "Error"].filter(Boolean).join(" · ") }),
-    edit);
-  const meta = [typeName(rule.type_id), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
-  return setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
+    el("div", { class: "action-row" }, edit,
+      rule.enabled === false ? switchOnButton("rules", rule, rule.name || "this rule") : null,
+      deleteButton("rule", rule, rule.name || "this rule", "Delete rule")));
+  const meta = [ruleScopeName(rule), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
+  const row = setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
+  row.classList.toggle("off-item", rule.enabled === false);
+  return row;
 }
 
 function rulesView() {
   const rules = state.draft.rules.filter(rule => rule.status === "confirmed");
-  const visible = rules.filter(rule => matchesType(rule.type_id));
+  const visible = onFirst("rules", rules.filter(rule => matchesType(ruleScope(rule))));
   return el("div", {}, el("div", { class: "setup-list-head" }, el("h3", { text: "Confirmed rules" }),
     el("div", { class: "action-row" }, rules.length ? filterBar() : null, addButton("rules"))),
     visible.length ? el("div", { class: "setup-list" }, visible.map(ruleRow))
@@ -645,7 +773,7 @@ function addButton(part) {
 function newItem(part) {
   if (part === "rules") {
     let number = 1;
-    const ids = new Set(state.draft.rules.map(rule => rule.id));
+    const ids = new Set([...state.draft.rules.map(rule => rule.id), ...(state.config.retired_ids || [])]);
     while (ids.has(`M${String(number).padStart(3, "0")}`)) number++;
     return { id: `M${String(number).padStart(3, "0")}`, type_id: state.typeFilter || "ALL", name: "", check: "visual",
       field: null, value: "", severity: "error", description: "", hint: "", source: "", status: "proposed", enabled: true };
@@ -659,13 +787,14 @@ function assignDefinitionId(item, part, existing) {
   const name = field ? item.label : item.name;
   const base = name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || (field ? "field" : "type");
   const prefix = field ? base : base.toUpperCase();
-  const taken = new Set(existing.map(i => field ? i.name : i.id));
+  const retired = new Set(state.config.retired_ids || []);
+  const taken = new Set([...existing.map(i => field ? i.name : i.id), ...(field ? [] : retired)]);
   let technical = prefix;
   let suffix = 1;
   while (taken.has(technical)) technical = `${prefix}_${++suffix}`;
   if (field) {
     let n = existing.length + 1;
-    while (existing.some(i => i.id === `F${n}`)) n++;
+    while (existing.some(i => i.id === `F${n}`) || retired.has(`F${n}`)) n++;
     item.id = `F${n}`;
     item.name = technical;
   } else item.id = technical;
@@ -755,9 +884,9 @@ function openAddDialog(part, trigger) {
 }
 
 function typesView() {
-  const types = [...state.draft.invoice_types].sort((a, b) => compareLabels(a.name, b.name));
-  const cards = types.map((t) => el("div", { class: "card" },
-    el("div", { class: "head" }, el("b", { text: t.name }), el("span", { class: "muted small", text: t.id })),
+  const types = onFirst("invoice_types", [...state.draft.invoice_types].sort((a, b) => compareLabels(a.name, b.name)));
+  const cards = types.map((t) => el("div", { class: `card${isOff("invoice_types", t) ? " off-item" : ""}` },
+    itemHead("invoice_types", "invoice_type", t, t.name || "this invoice type", el("span", { class: "muted small", text: t.id })),
     el("div", { class: "grid2" },
       el("label", {}, "Name", bind(t, "name", el("input", { value: t.name || "" }))),
       el("label", {}, "Budget line", bind(t, "budget_line", el("input", { value: t.budget_line || "" })))),
@@ -769,7 +898,7 @@ function typesView() {
 }
 
 function fieldsView() {
-  const fields = state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter);
+  const fields = onFirst("fields", state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter));
   const selects = [];
   const warning = el("p", { class: "small warning-text", role: "status" });
   const refreshExport = () => {
@@ -797,13 +926,14 @@ function fieldsView() {
       el("option", { value: "", text: "Not used in export" }),
       (state.config.export_keys || []).map(k => el("option", { value: k.key, text: k.label })));
     selects.push(exportAs);
-    return el("div", { class: "card" },
-      el("div", { class: "head" }, el("b", { text: f.label }), el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
+    return el("div", { class: `card${isOff("fields", f) ? " off-item" : ""}` },
+      itemHead("fields", "field", f, f.label || f.name || "this field", el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
       el("div", { class: "grid2" },
         el("label", {}, "Label", bind(f, "label", el("input", { value: f.label || "" }))),
         Object.assign(rememberedDetails(`field:${f.id}`, summary, kind), { className: "field-kind" }),
         el("label", {}, "Use in export as", exportAs),
-        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document")),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document"),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "enabled", el("input", { type: "checkbox", checked: f.enabled !== false })), "In use")),
       el("label", {}, "How to find it", bind(f, "hint", el("textarea", { id: `hint-${f.id}`, value: f.hint || "" }))));
   });
   refreshExport();
@@ -811,7 +941,7 @@ function fieldsView() {
     el("div", { class: "fields-toolbar" },
       el("div", { class: "fields-toolbar-controls" }, addButton("fields"), filterBar()),
       saveBar("fields")),
-    el("p", { class: "small muted", text: "The values the assistant reads from each invoice type." }),
+    el("p", { class: "small muted", text: "The values the assistant reads from each invoice type. A field that is not in use is not read, checked or exported; values already saved come back when you switch it on again." }),
     standardFieldsNote(), warning,
     el("div", { class: "cards" }, cards.length ? cards : el("p", { class: "muted", text: "No fields for this type." })));
 }
@@ -836,9 +966,14 @@ function standardFieldsNote() {
       : typeId ? null : el("p", { class: "small muted", text: "Choose an invoice type above to customize them for that type." }));
 }
 
+function tipLabel(tip) {
+  const text = String(tip.text || "").trim().replace(/\s+/g, " ");
+  return text.length > 50 ? `Tip: ${text.slice(0, 47)}…` : `Tip: ${text || tip.id}`;
+}
+
 function learningsView() {
-  const items = state.draft.learnings.map((l) => el("div", { class: "card" },
-    el("div", { class: "head" }, el("span", { class: "muted small", text: `${l.id} · from ${l.source_invoice || "manual"} · ${when(l.created)}` })),
+  const items = onFirst("learnings", state.draft.learnings).map((l) => el("div", { class: `card${isOff("learnings", l) ? " off-item" : ""}` },
+    itemHead("learnings", "tip", l, tipLabel(l), el("span", { class: "muted small", text: `${l.id} · from ${l.source_invoice || "manual"} · ${when(l.created)}` })),
     el("label", {}, "Tip", bind(l, "text", el("textarea", { value: l.text || "" }))),
     el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(l, "active", el("input", { type: "checkbox", checked: l.active !== false })), "In use")));
   const project = loadedProject;
@@ -847,7 +982,7 @@ function learningsView() {
   return el("div", {}, saveBar("learnings"),
     el("div", { class: "action-row" }, request),
     el("p", { class: "small muted", text: "Confirm invoice reviews before asking for suggestions. The assistant also uses saved project tips." }),
-    el("p", { class: "small muted", text: "Tips saved with reviews. The assistant follows the tips that are in use. Remove or switch off any that cause problems." }),
+    el("p", { class: "small muted", text: "Tips saved with reviews. The assistant follows the tips that are in use. Delete or switch off any that cause problems." }),
     el("div", { class: "cards" }, items.length ? items : el("p", { class: "muted", text: "No tips yet. Add one when you confirm a review." })));
 }
 
@@ -907,13 +1042,52 @@ function proposedInput(change, key, original) {
   return el("label", {}, label, bind(change.after, key, input, inboxEdited));
 }
 
+function plural(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
+
+function correctionLine(item) {
+  const empty = value => value === null || value === undefined || value === "" ? "nothing" : value;
+  if (item.rule_id) {
+    const outcome = value => value ? String(value).replaceAll("_", " ") : "no outcome";
+    return `${item.rule || item.rule_id}: assistant said ${outcome(item.assistant_outcome)}, reviewer chose ${outcome(item.reviewer_outcome)}`
+      + (item.reviewer_reason ? `. Reason: ${item.reviewer_reason}` : "") + ` (${item.invoice})`;
+  }
+  return `${item.field || item.field_id}: assistant read ${empty(item.assistant_read)}, reviewer entered ${empty(item.reviewer)} (${item.invoice})`;
+}
+
+function basisDetails(change) {
+  const basis = change.basis;
+  if (!basis) {
+    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+  }
+  const corrections = basis.corrections || [];
+  const tips = basis.learnings || [];
+  if (!corrections.length && !tips.length) {
+    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+  }
+  const invoices = new Set(corrections.map(item => item.invoice)).size;
+  const about = corrections.filter(item => item.about_target);
+  const others = corrections.filter(item => !item.about_target);
+  const scope = change.kind === "project" || !corrections.length ? "" : `, ${about.length} about this item`;
+  const parts = [corrections.length ? `${plural(corrections.length, "correction")} on ${plural(invoices, "reviewed invoice")}${scope}` : null,
+    tips.length ? plural(tips.length, "tip") : null].filter(Boolean);
+  const list = items => el("ul", { class: "small" }, items.map(item => el("li", { text: correctionLine(item) })));
+  return el("details", { class: "basis" },
+    el("summary", { class: "muted small", text: `Based on ${parts.join(" and ")}, as they were when this was suggested` }),
+    about.length ? el("p", { class: "muted small", text: "About this item:" }) : null,
+    about.length ? list(about) : null,
+    others.length && about.length ? el("p", { class: "muted small", text: "Other corrections on the same invoices:" }) : null,
+    others.length ? list(others) : null,
+    tips.length ? el("p", { class: "muted small", text: "Tips at the time:" }) : null,
+    tips.length ? el("ul", { class: "small" }, tips.map(tip => el("li", { text: tip.text }))) : null);
+}
+
 function changeRow(change) {
   const original = state.config.pending_changes.find(row => row.id === change.id);
   const details = el("div", { class: "setup-row-details" }, el("p", { text: change.reason }),
     el("div", { class: "diff card" }, Object.keys(change.after).map(key => el("div", {},
       el("div", { class: "before", text: `Current ${PROJECT_LABEL[key] || key.replaceAll("_", " ")}: ${changeText(change.before[key])}` }),
       proposedInput(change, key, original.after[key])))),
-    change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null, rowError("change", change.id));
+    basisDetails(change), rowError("change", change.id));
   return setupRow(change.target_name || change.target, change.kind === "project" ? "Change to project details" : `Change to ${change.kind.replace("_", " ")}`, details, decisionButtons(change, "change"), entryKey("change", change.id));
 }
 
@@ -926,7 +1100,7 @@ function changeType(change) {
 
 function inboxView() {
   const changes = state.draft.pending_changes.filter(change => matchesType(changeType(change)));
-  const visible = new Set(state.config.rules.filter(rule => rule.status === "proposed" && matchesType(rule.type_id)).map(rule => rule.id));
+  const visible = new Set(state.config.rules.filter(rule => rule.status === "proposed" && matchesType(ruleScope(rule))).map(rule => rule.id));
   const rules = state.draft.rules.filter(rule => visible.has(rule.id));
   const entries = [...rules.map(item => ({ kind: "rule", item })), ...changes.map(item => ({ kind: "change", item }))];
   const count = pendingCount();

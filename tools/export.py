@@ -306,7 +306,10 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
             for number, line in enumerate(lines, start=1)]
     return {"name": layout["name"], "locale": layout.get("locale", "es"),
             "headers": [column.get("header", "") for column in columns], "formats": formats, "rows": rows,
-            "invoices": list(dict.fromkeys(line["invoice"] for line in lines)), "left_out": len(chosen) - len(confirmed)}
+            "layout_signature": {"id": layout["id"], "locale": layout.get("locale", "es"),
+                                 "sort": layout.get("sort", DEFAULT_SORT), "columns": columns},
+            "invoices": list(dict.fromkeys(line["invoice"] for line in lines)),
+            "row_ids": [[line["invoice"], line["line"]] for line in lines], "left_out": len(chosen) - len(confirmed)}
 
 
 # ---------- output ----------
@@ -336,6 +339,24 @@ def format_cell(value, fmt: str, locale: str = "es") -> str:
 def formatted_rows(table: dict) -> list[list[str]]:
     return [[format_cell(value, fmt, table["locale"]) for value, fmt in zip(row, table["formats"])]
             for row in table["rows"]]
+
+
+def apply_export_edits(table: dict, original, edited, row_ids, layout_signature) -> None:
+    """Apply export-only text edits when the source table is still the one reviewed."""
+    current = formatted_rows(table)
+    if original != current or row_ids != table["row_ids"] or layout_signature != table["layout_signature"]:
+        raise WorkspaceError("The invoice data or layout changed since this table was prepared. Refresh the table before downloading.")
+    if (not isinstance(edited, list) or len(edited) != len(current) or
+            any(not isinstance(row, list) or len(row) != len(table["headers"]) or
+                any(not isinstance(cell, str) or len(cell) > 10000 or any(c in cell for c in "\r\n\t")
+                    for cell in row) for row in edited)):
+        raise WorkspaceError("The edited table contains invalid values.")
+    for i, row in enumerate(edited):
+        for j, value in enumerate(row):
+            if value != current[i][j]:
+                # Keep useful spreadsheet types only if formatting preserves the entered text.
+                typed = _typed(value, table["formats"][j])
+                table["rows"][i][j] = typed if format_cell(typed, table["formats"][j], table["locale"]) == value else value
 
 
 def to_tsv(table: dict, header: bool = True) -> str:
@@ -388,7 +409,8 @@ def to_xlsx(table: dict, title: str) -> bytes:
 
 def preview(table: dict) -> dict:
     """What the page shows and copies: text cells, counts and the tab-separated text."""
-    return {"headers": table["headers"], "rows": formatted_rows(table), "row_count": len(table["rows"]),
+    return {"headers": table["headers"], "rows": formatted_rows(table), "row_ids": table["row_ids"],
+            "layout_signature": table["layout_signature"], "row_count": len(table["rows"]),
             "invoice_count": len(table["invoices"]), "left_out": table["left_out"],
             "tsv": to_tsv(table), "tsv_rows_only": to_tsv(table, header=False)}
 
@@ -426,6 +448,12 @@ def save_layouts(slug: str, layouts, who: str) -> int:
 
 
 def load_results(slug: str) -> list[dict]:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _load_results(slug)
+
+
+def _load_results(slug: str) -> list[dict]:
     """Every invoice of the project with its result as shown on the page; unchecked invoices have none."""
     return [(record_for_display(load_json(result_path(slug, invoice_id))) or {}) | {"invoice": invoice_id}
             for invoice_id in invoice_files(slug)]
@@ -440,7 +468,9 @@ def make_selection(invoices: str | None = None, type_id: str | None = None, date
 
 
 def export_table(slug: str, layout: dict, selection: dict) -> dict:
-    return build_table(load_config(slug), load_results(slug), layout, selection)
+    from review_lock import review_lock
+    with review_lock(slug):
+        return build_table(load_config(slug), load_results(slug), layout, selection)
 
 
 def main() -> int:

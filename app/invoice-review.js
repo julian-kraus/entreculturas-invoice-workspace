@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, confirmLeave, copyText, el, notify, pill, projectUrl, promptButton, state, when
+  api, askConfirm, button, confirmDelete, confirmLeave, copyText, el, notify, pill, projectUrl, promptButton, state, when
 } from "./workspace.js";
 
 const STATUS_LABEL = {
@@ -238,6 +238,28 @@ function invoiceHeader(filename, ...actions) {
     actions.length ? el("div", { class: "action-row" }, actions) : null);
 }
 
+function deleteInvoiceButton(id, filename) {
+  const project = state.current;
+  const scope = invoiceScope;
+  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog", text: "Delete invoice",
+    onclick: async event => {
+      const trigger = event.currentTarget;
+      if (state.reviewDirty && !(await confirmLeave())) return;
+      if (!currentInvoiceScope(project, scope) || state.selected !== id) return;
+      try {
+        const answer = await confirmDelete("invoice", id, { trigger });
+        if (answer !== "deleted" || !currentInvoiceScope(project, scope)) return;
+        Object.assign(state, { selected: null, detail: null, reviewDirty: false });
+        state.exportPick.delete(id);
+        state.detailRequest++;
+        displayInvoiceView(false);
+        notify(`Deleted "${filename}".`);
+        await loadInvoices();
+        document.getElementById("invoice-list")?.querySelector("button, a, [tabindex]")?.focus({ preventScroll: true });
+      } catch (error) { notify(error.message, true); }
+    } });
+}
+
 export async function selectInvoice(id, refresh = false, project = state.current) {
   const scope = invoiceScope;
   if (!currentInvoiceScope(project, scope)) return;
@@ -299,6 +321,13 @@ function candidatePanel(official, candidate, project, invoiceId) {
       location(official.review?.evidence?.fields?.[name] || official.fields?.[name]),
       location(proposed.review?.evidence?.fields?.[name] || proposed.fields?.[name]));
   }
+  const supplierSummary = result => (result.supplier_invoices || []).map((supplier, index) => {
+    const corrections = result.review?.supplier_fields?.[String(index)] || {};
+    const fields = Object.entries(supplier.fields || {}).map(([name, value]) =>
+      `${fieldLabel(name)}: ${Object.hasOwn(corrections, name) ? corrections[name] ?? "empty" : value.value ?? "empty"}`);
+    return `Supplier invoice ${index + 1} (page ${supplier.page || "unknown"}): ${fields.join(", ")}`;
+  }).join(" | ");
+  add("Supplier invoices", supplierSummary(official), supplierSummary(proposed));
   const previous = new Map((official.rule_results || []).map(rule => [rule.rule_id, rule]));
   for (const rule of proposed.rule_results || []) {
     const old = previous.get(rule.rule_id);
@@ -381,7 +410,7 @@ function renderDetail(filename) {
       `Check ${basePrompt} against this project's confirmed rules only if it is still unchecked.`, project, invoiceScope);
   const exportAction = result ? el("button", { type: "button", class: "ghost", text: "Export", "aria-haspopup": "dialog",
     "data-export-invoice": id, "data-export-project": project }) : null;
-  const header = invoiceHeader(filename, ...[exportAction, checkRequest].filter(Boolean));
+  const header = invoiceHeader(filename, ...[exportAction, checkRequest, deleteInvoiceButton(id, filename)].filter(Boolean));
   const container = document.getElementById("invoice-detail");
   if (!result) {
     container.replaceChildren(header, el("p", { text: "Paste the check request into your project chat. The findings will appear here." }), viewer(pages, []));
@@ -711,7 +740,8 @@ function fieldsTable(result, marks, pages, readOnly = false) {
   const byName = new Map(configured.map(f => [f.name, f]));
   for (const f of state.config.standard_fields || []) if (!byName.has(f.name)) byName.set(f.name, f);
   for (const name of Object.keys(original)) if (!byName.has(name)) byName.set(name, { name, label: name });
-  const items = [...byName.values()].map(f => {
+  // Switched-off fields stay saved but are not shown; they come back when switched on.
+  const items = [...byName.values()].filter(f => f.enabled !== false).map(f => {
     const read = original[f.name] || {};
     const corrected = Object.hasOwn(previous, f.name);
     const value = corrected ? previous[f.name] : read.value;
@@ -730,6 +760,40 @@ function fieldsTable(result, marks, pages, readOnly = false) {
     card.prepend(evidenceHeading(card, f.label, mark, mark?.page ?? located.page, pages));
     return card;
   });
+  for (const [index, supplier] of (result.supplier_invoices || []).entries()) {
+    const corrections = result.review?.supplier_fields?.[String(index)] || {};
+    const supplierNames = new Set(["vendor_name", "vendor_tax_id", "vendor_address", "supplier",
+      "supplier_name", "supplier_tax_id", "supplier_address", "supplier_invoice_number",
+      "supplier_invoice_date", "total_amount", "currency", "item_description"]);
+    for (const rule of state.config.rules || []) {
+      if (rule.document_scope === "supplier_invoice" && rule.field) supplierNames.add(rule.field);
+    }
+    const supplierValues = new Map(
+      [...byName.values()].filter(field => field.enabled !== false && supplierNames.has(field.name)).map(field => [field.name, supplier.fields?.[field.name] || {}])
+    );
+    for (const [name, read] of Object.entries(supplier.fields || {})) {
+      if (byName.get(name)?.enabled !== false) supplierValues.set(name, read);
+    }
+    const entries = [...supplierValues].map(([name, read]) => {
+      const field = byName.get(name) || { name, label: name };
+      const corrected = Object.hasOwn(corrections, name);
+      const value = corrected ? corrections[name] : read.value;
+      const mark = marks.find(m => m.label === `supplier_invoice_${index + 1}.${name}`) ||
+        marks.find(m => read.box && m.page === read.page && m.box.join() === read.box.join());
+      const input = el("input", { value: value ?? "", "data-supplier-index": String(index),
+        "data-supplier-field": name, "aria-label": `Correct ${field.label} for supplier invoice ${index + 1}`,
+        oninput: event => { state.reviewDirty = true; event.target.dataset.changed = "1"; } });
+      const card = el("li", { class: "value-card" },
+        el("p", { class: "field-value", text: value ?? "No value found" }),
+        corrected ? el("p", { class: "small muted", text: `Originally read: ${read.value ?? "No value found"}` }) : null,
+        read.status === "uncertain" ? pill("Uncertain", "unclear") : null,
+        read.note ? el("p", { class: "small", text: read.note }) : null,
+        !readOnly ? valueEditor({ label: field.label }, input, result.type_id) : null);
+      card.prepend(evidenceHeading(card, `Supplier invoice ${index + 1} · ${field.label}`, mark, mark?.page ?? read.page ?? supplier.page, pages));
+      return card;
+    });
+    items.push(...entries);
+  }
   return el("ul", { class: "findings" }, items.length ? items : [el("li", { class: "empty", text: "No fields configured for this type." })]);
 }
 
@@ -883,6 +947,19 @@ function collectReview() {
       else fields[name] = value === "" ? null : value;
     }
   }
+  const supplier_fields = structuredClone(result.review?.supplier_fields || {});
+  for (const input of document.querySelectorAll("#invoice-detail input[data-supplier-field]")) {
+    const index = input.dataset.supplierIndex, name = input.dataset.supplierField;
+    const original = result.supplier_invoices?.[Number(index)]?.fields?.[name]?.value ?? "";
+    if (!input.dataset.changed && !Object.hasOwn(supplier_fields[index] || {}, name)) continue;
+    if (input.value.trim() === String(original)) {
+      if (supplier_fields[index]) delete supplier_fields[index][name];
+    } else {
+      supplier_fields[index] ||= {};
+      supplier_fields[index][name] = input.value.trim() || null;
+    }
+    if (supplier_fields[index] && !Object.keys(supplier_fields[index]).length) delete supplier_fields[index];
+  }
   const rules = {};
   for (const select of document.querySelectorAll("#invoice-detail select[data-rule]")) {
     if (select.dataset.override) rules[select.dataset.rule] = select.dataset.override;
@@ -891,7 +968,7 @@ function collectReview() {
   for (const input of document.querySelectorAll("#invoice-detail textarea[data-reason]")) {
     if (input.value.trim()) rule_reasons[input.dataset.reason] = input.value.trim();
   }
-  const body = { fields, rules, rule_reasons, evidence: result.review?.evidence || {}, note: result.review?.note || "" };
+  const body = { fields, supplier_fields, rules, rule_reasons, evidence: result.review?.evidence || {}, note: result.review?.note || "" };
   if (expense?.changed) {
     body.lines = expense.lines;
     if (expense.paid !== null) body.paid_in_reporting_currency = expense.paid;
@@ -913,13 +990,16 @@ async function submitReview(status) {
       const decision = body.rules[rule.rule_id], reason = body.rule_reasons[rule.rule_id];
       if (decision || reason) changes.push(`${rule.name} → ${OUTCOME_LABEL[decision || rule.check_outcome || rule.outcome]}${reason ? " · " + reason : ""}`);
     }
+    for (const [index, fields] of Object.entries(body.supplier_fields)) {
+      for (const [name, value] of Object.entries(fields)) changes.push(`Supplier invoice ${Number(index) + 1} · ${name} → ${value ?? "empty"}`);
+    }
     const note = (changes.length ? ` Corrections: ${changes.join(", ")}.` : "") + (body.lines ? ` Expense lines: ${body.lines.length}.` : "");
     if (!(await askConfirm(`Confirm the review for ${id} in project ${project}?${note}${body.learning ? " The tip will also be saved for future checks." : ""}`, "Confirm review"))) return;
   }
   if (!current()) return;
   // Keep the submitted values stable while the server publishes the result and PDF.
   const controls = [...document.querySelectorAll(
-    "#invoice-detail select[data-rule], #invoice-detail [data-reason], #invoice-detail [data-reset-finding], #invoice-detail [data-field], #review-tip, #invoice-detail .review-box button")];
+    "#invoice-detail select[data-rule], #invoice-detail [data-reason], #invoice-detail [data-reset-finding], #invoice-detail [data-field], #invoice-detail [data-supplier-field], #review-tip, #invoice-detail .review-box button")];
   if (controls.some(control => control.disabled)) return;
   // Evidence controls can also change the review. Keep the entire pane stable
   // until the submitted version has been published.
