@@ -10,7 +10,7 @@ invoices, field_reviews, rule_reviews, rules, learnings, proposals, proposal_bas
 Invoice names become codes (inv-1a2b3c4d) made with a key that stays in the project folder, so the
 same invoice keeps its code from one export to the next. Field values never leave: each one is
 described by what kind of correction it got and by its shape (digits as 9, letters as a or A).
-Written reasons, notes, tips and proposal reasons are included as written.
+Free-form summaries, notes, reasons, tips and descriptions are omitted.
 """
 
 from __future__ import annotations
@@ -18,16 +18,20 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import sys
+import tempfile
 from pathlib import Path
+from datetime import datetime
 
 from checks import DUPLICATE_RULE, record_for_display
 from common import (
     WorkspaceError, current_project, invoice_files, load_config, load_json, log, now_iso, print_json, project_dir,
 )
 from expenses import effective_fields
+from review_lock import review_lock
 from values import parse_amount, parse_date, plain
 
 FORMAT = "invoice-workspace-feedback/1"
@@ -35,30 +39,18 @@ KEY_FILE = "feedback-key"
 SHAPE_LENGTH = 40
 
 ABOUT = {
-    "masking": "Invoice names are replaced by codes such as inv-1a2b3c4d. Values read from invoices never leave "
-               "the computer: each field shows the kind of correction and the value's shape (9 for a digit, a or A "
-               "for a letter), and values without digits, such as names, have no shape. People are shown as staff "
-               "or assistant. Reasons, notes, tips and proposal reasons are included as written.",
-    "invoices": "One row per checked invoice: its type, the assistant's check result, the result after review, "
-                "the review state, how many values and findings the reviewer changed, and how many questions "
-                "and what summary the assistant left for the reviewer.",
-    "field_reviews": "One row per field of each invoice with a confirmed review: what the assistant found, "
-                     "whether the reviewer corrected it and what kind of correction it was: not corrected, not "
-                     "read (the assistant gave no reading and the reviewer entered nothing), filled in, cleared "
-                     "(the reviewer removed the value), format only, amount differs, date differs or text "
-                     "differs. location_corrected says the reviewer moved the mark on the page. Built-in expense "
-                     "fields use their name as field_id. Invoices without a confirmed review have no rows here.",
-    "rule_reviews": "One row per rule finding of each invoice with a confirmed review: the assistant's outcome, "
-                    "the final outcome and whether the reviewer overrode it, with the written reasons. "
-                    "check_method says whether the assistant judged it from the page or it was calculated from "
-                    "the fields; the final outcome can also change because a field was corrected.",
-    "rules": "The project's rules, who proposed them (assistant from guidelines, shared rules or staff) and "
-             "whether they were confirmed or rejected.",
-    "learnings": "Tips for the assistant written by staff, active or switched off.",
-    "proposals": "Changes the assistant suggested for descriptions and project details, and what staff decided.",
-    "proposal_basis": "The corrections each suggestion was based on, as they were when it was made. "
-                      "about_target says whether the correction concerns the item the suggestion changes.",
-    "history": "The change history. Setup changes keep before and after; invoice events keep only the action.",
+    "masking": "Invoice names are replaced by project-specific codes. Values are classified and their shapes "
+               "may be shown. Free-form summaries, notes, reasons, tips, descriptions and names are omitted. "
+               "Pseudonymous identifiers, timestamps and value shapes remain and can still be sensitive. "
+               "Review the file before sharing it.",
+    "invoices": "Check and review status and counts for each coded invoice.",
+    "field_reviews": "Correction categories and value shapes for confirmed reviews.",
+    "rule_reviews": "Original and final outcomes for confirmed reviews.",
+    "rules": "Rule identifiers, scope and status.",
+    "learnings": "Tip identifiers and active status; tip text is omitted.",
+    "proposals": "Proposal identifiers, target identifiers, statuses and evidence counts.",
+    "proposal_basis": "Correction categories and outcomes captured when each proposal was created.",
+    "history": "Timestamps, roles and actions; free-form change details are omitted.",
 }
 TABLES = ["invoices", "field_reviews", "rule_reviews", "rules", "learnings", "proposals", "proposal_basis",
           "history"]
@@ -72,15 +64,28 @@ DECISIONS = {"proposal approved", "proposal rejected"}
 
 def _key(slug: str) -> bytes:
     path = project_dir(slug) / KEY_FILE
-    if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(secrets.token_hex(32) + "\n", encoding="utf-8")
-    return path.read_text(encoding="utf-8").strip().encode()
+    with review_lock(slug):
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix=".feedback-key-", dir=path.parent)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                    handle.write(secrets.token_hex(32) + "\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, path)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+        return path.read_text(encoding="utf-8").strip().encode()
+
+
+def _invoice_code(key: bytes, invoice_id: str) -> str:
+    digest = hmac.new(key, str(invoice_id).encode(), hashlib.sha256).hexdigest()
+    return f"inv-{digest[:8]}"
 
 
 def invoice_code(slug: str, invoice_id: str) -> str:
-    digest = hmac.new(_key(slug), str(invoice_id).encode(), hashlib.sha256).hexdigest()
-    return f"inv-{digest[:8]}"
+    return _invoice_code(_key(slug), invoice_id)
 
 
 def _known_invoices(slug: str) -> dict[str, list[str]]:
@@ -110,31 +115,24 @@ def lookup(slug: str, code: str) -> str | None:
 
 
 class _Codes:
-    """Replace invoice ids and file names in any exported text by the invoice's code."""
+    """Create consistent invoice codes for one feedback export."""
 
     def __init__(self, slug: str):
-        self.slug = slug
-        self.known = _known_invoices(slug)
-        names = []
-        for invoice_id, files in self.known.items():
-            names += [(name, invoice_id) for name in files if name]
-            names.append((invoice_id, invoice_id))
-        names.sort(key=lambda pair: len(pair[0]), reverse=True)
-        # Whole names only, so a short invoice id never replaces part of a word or number.
-        self.pattern = re.compile("(?<![A-Za-z0-9])(?:" + "|".join(re.escape(name) for name, _ in names)
-                                  + ")(?![A-Za-z0-9])") if names else None
-        self.owner = dict(names)
+        self.key = _key(slug)
 
     def code(self, invoice_id) -> str | None:
-        return invoice_code(self.slug, invoice_id) if invoice_id else None
+        return _invoice_code(self.key, invoice_id) if invoice_id else None
 
     def text(self, value):
-        if value is None:
+        # Free-form text can contain personal details and invoice values.
+        return None
+
+    def identifier(self, kind, value):
+        if not isinstance(value, str) or not value:
             return None
-        value = str(value)
-        if self.pattern is None:
-            return value
-        return self.pattern.sub(lambda m: invoice_code(self.slug, self.owner[m.group(0)]), value)
+        digest = hmac.new(self.key, (kind + "\0" + value).encode(), hashlib.sha256).hexdigest()
+        return f"{kind}-{digest[:12]}"
+
 
 
 # -- values ------------------------------------------------------------------------
@@ -150,7 +148,8 @@ def mask_value(value) -> str | None:
     text = str(value)
     if not re.search(r"\d", text):
         return None
-    shape = "".join("9" if c.isdigit() else ("A" if c.isupper() else "a") if c.isalpha() else c for c in text)
+    shape = "".join("9" if c.isdigit() else ("A" if c.isupper() else "a") if c.isalpha()
+                    else c if c in " .,/:-" else "?" for c in text)
     return shape[:SHAPE_LENGTH]
 
 
@@ -250,7 +249,7 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
             moved = name in ((review.get("evidence") or {}).get("fields") or {})
             field_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "field_id": field.get("id") or name,
-                "field": field.get("label") or name, "kind": field.get("kind") or "text",
+                "field": None, "kind": field.get("kind") or "text",
                 "assistant_status": read.get("status"),
                 "corrected": correction not in ("not corrected", "not read"), "location_corrected": moved,
                 "correction": correction, "assistant_read_masked": mask_value(read.get("value")),
@@ -259,7 +258,7 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
         for finding in findings:
             rule_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "rule_id": finding["rule_id"],
-                "rule": finding.get("name"),
+                "rule": None,
                 "check_method": "assistant judgement" if finding["rule_id"] in visual else "calculated from fields",
                 "assistant_outcome": finding.get("ai_outcome"),
                 "final_outcome": finding.get("outcome"), "overridden": bool(finding.get("overridden")),
@@ -280,7 +279,10 @@ def _proposal_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list
         basis = proposal.get("basis")
         proposal_rows.append({
             "proposal_id": proposal.get("id"), "kind": proposal.get("kind"), "target": proposal.get("target"),
-            "target_name": proposal.get("target_name"), "changed": ", ".join(after),
+            "target_name": None, "changed": ", ".join(sorted(set(after) & {
+                "label", "hint", "required", "kind", "name", "description",
+                "what_to_look_for", "severity", "value", "field"
+            })),
             "before": codes.text(_as_text(proposal.get("before"))), "after": codes.text(_as_text(after)),
             "staff_edited_to": codes.text(_as_text(proposal.get("reviewed_after"))),
             "reason": codes.text(proposal.get("reason")), "status": proposal.get("status"),
@@ -293,7 +295,7 @@ def _proposal_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list
             row = {"proposal_id": proposal.get("id"), "invoice": codes.code(item.get("invoice")),
                    "item": "field" if is_field else "rule",
                    "item_id": item.get("field_id") if is_field else item.get("rule_id"),
-                   "item_name": item.get("field") if is_field else item.get("rule"),
+                   "item_name": None,
                    "about_target": (proposal.get("kind") == "invoice_type" and item.get("type_id") == proposal.get("target"))
                    or (item.get("field_id" if is_field else "rule_id") == proposal.get("target")
                        and proposal.get("kind") == ("field" if is_field else "rule")),
@@ -349,13 +351,86 @@ def _history_table(slug: str, codes: _Codes) -> list[dict]:
             base |= {"item": codes.text(f"{detail.get('proposal', '')} {detail.get('what', '')}".strip()) or None,
                      "before": codes.text(_as_text(detail.get("before"))),
                      "after": codes.text(_as_text(detail.get("after")))}
-        elif action == "changes proposed":
-            base["item"] = _as_text(detail.get("proposals")) or None
-        elif action == "rules proposed":
-            base["item"] = _as_text(detail.get("rules")) or None
         rows.append(base)
     return rows
 
+
+
+# Inputs can include old imports or locally edited JSON, so only known categories
+# are carried through. Arbitrary identifiers are pseudonymized across tables.
+OUTCOMES = {"passed", "failed", "unclear", "not_applicable"}
+CHECK_STATUSES = {"passes", "fails rules", "needs a look", "no applicable rules"}
+REVIEW_STATUSES = {"confirmed", "draft"}
+RULE_STATUSES = {"confirmed", "proposed", "rejected"}
+PROPOSAL_STATUSES = {"pending", "approved", "rejected"}
+KINDS = {"text", "amount", "date", "field", "invoice_type", "rule"}
+ACTIONS = SETUP_ACTIONS | DECISIONS | {
+    "invoice checked", "review saved", "recheck ready for review", "recheck accepted",
+    "invoice added", "guideline added", "project created", "project selected",
+    "changes proposed", "rules proposed", "feedback exported", "setup exported",
+    "report created", "tips added", "project created from a setup file"
+}
+
+
+def _category(value, allowed):
+    if value is None:
+        return None
+    return value if isinstance(value, str) and value in allowed else "other"
+
+
+def _timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def _sanitize_tables(tables, codes):
+    for table, rows in tables.items():
+        for row in rows:
+            for field in ("enabled", "active", "corrected", "location_corrected",
+                          "overridden", "basis_recorded", "about_target"):
+                if field in row and type(row[field]) is not bool:
+                    row[field] = None
+            for field in ("fields_read", "fields_corrected", "rules_checked",
+                          "rules_overridden", "assistant_questions", "evidence_count"):
+                if field in row and (type(row[field]) is not int or row[field] < 0):
+                    row[field] = None
+            for field in ("checked_at", "reviewed_at", "created", "decided_at", "at"):
+                if field in row:
+                    row[field] = _timestamp(row[field])
+            for field, kind in (("type_id", "type"), ("field_id", "field"),
+                                ("rule_id", "rule"), ("proposal_id", "proposal"),
+                                ("learning_id", "tip")):
+                if field in row:
+                    row[field] = codes.identifier(kind, row[field])
+            if "item_id" in row:
+                row["item_id"] = codes.identifier(
+                    "field" if row.get("item") == "field" else "rule", row["item_id"])
+            if "target" in row:
+                target_kind = {"field": "field", "rule": "rule", "invoice_type": "type"}.get(row.get("kind"))
+                row["target"] = codes.identifier(target_kind, row["target"]) if target_kind else None
+            if "kind" in row:
+                row["kind"] = _category(row["kind"], KINDS)
+            for field in ("assistant_outcome", "final_outcome", "reviewer_outcome"):
+                if field in row:
+                    row[field] = _category(row[field], OUTCOMES)
+            for field in ("assistant_check_status", "check_status"):
+                if field in row:
+                    row[field] = _category(row[field], CHECK_STATUSES)
+            if "assistant_status" in row:
+                row["assistant_status"] = _category(row["assistant_status"], {"found", "not_found", "uncertain"})
+            if "review_status" in row:
+                row["review_status"] = _category(row["review_status"], REVIEW_STATUSES)
+            if "status" in row:
+                row["status"] = _category(row["status"],
+                                          RULE_STATUSES if table == "rules" else PROPOSAL_STATUSES)
+            if "proposed_by" in row:
+                row["proposed_by"] = _category(row["proposed_by"], {"staff", "assistant", "shared rules"})
+            if "action" in row:
+                row["action"] = _category(row["action"], ACTIONS)
 
 def build(slug: str) -> dict:
     """The feedback document. Reads the project; writes nothing except the code key on first use."""
@@ -365,7 +440,7 @@ def build(slug: str) -> dict:
     proposal_rows, basis_rows = _proposal_tables(slug, config, codes)
     tables = {
         "invoices": invoices, "field_reviews": field_rows, "rule_reviews": rule_rows,
-        "rules": [{"rule_id": r.get("id"), "type_id": r.get("type_id"), "rule": r.get("name"),
+        "rules": [{"rule_id": r.get("id"), "type_id": r.get("type_id"), "rule": None,
                    "status": r.get("status"), "enabled": r.get("enabled", True),
                    "proposed_by": (_who(r["proposed_by"]) if r["proposed_by"] in ("assistant", "staff")
                                    else str(r["proposed_by"])) if r.get("proposed_by") else None,
@@ -376,7 +451,8 @@ def build(slug: str) -> dict:
         "proposals": proposal_rows, "proposal_basis": basis_rows,
         "history": _history_table(slug, codes),
     }
-    return {"format": FORMAT, "exported_at": now_iso(), "project": config["project"].get("name", slug),
+    _sanitize_tables(tables, codes)
+    return {"format": FORMAT, "exported_at": now_iso(), "project": None,
             "about": dict(ABOUT), "tables": {name: tables[name] for name in TABLES}}
 
 
@@ -397,7 +473,7 @@ def export(slug: str, who: str = "staff") -> tuple[str, bytes]:
     document = build(slug)
     data = json.dumps(document, ensure_ascii=False, indent=2).encode("utf-8")
     log(slug, who, "feedback exported", {name: len(rows) for name, rows in document["tables"].items()})
-    return f"{slug}-feedback-{document['exported_at'][:10].replace('-', '')}.json", data
+    return f"review-feedback-{document['exported_at'][:10].replace('-', '')}.json", data
 
 
 def main() -> int:

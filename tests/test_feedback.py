@@ -187,8 +187,22 @@ def stored_proposals(slug):
     return {p["id"]: p for p in common.load_json(proposals.path(slug), [])}
 
 
+def feedback_id(slug, kind, value):
+    return fb()._Codes(slug).identifier(kind, value)
+
+
 def rows(document, table, **match):
-    return [r for r in document["tables"][table] if all(r.get(k) == v for k, v in match.items())]
+    kinds = {"type_id": "type", "field_id": "field", "rule_id": "rule",
+             "proposal_id": "proposal", "learning_id": "tip"}
+    def matches(row, key, value):
+        kind = kinds.get(key)
+        if key == "item_id":
+            kind = "field" if row.get("item") == "field" else "rule"
+        if not kind or value is None:
+            return row.get(key) == value
+        return any(row.get(key) == feedback_id(path.name, kind, value)
+                   for path in common.PROJECTS.iterdir() if path.is_dir())
+    return [r for r in document["tables"][table] if all(matches(r, k, v) for k, v in match.items())]
 
 
 def one(document, table, **match):
@@ -209,7 +223,7 @@ def test_document_has_format_eight_tables_and_flat_rows(ws):
     document = feedback.build(slug)
     assert document["format"] == FORMAT
     assert isinstance(document["exported_at"], str) and document["exported_at"]
-    assert document["project"] == "Proyecto Ejemplo"
+    assert document["project"] is None
     assert set(document["tables"]) == set(TABLE_COLUMNS)
     assert set(TABLE_COLUMNS) <= set(document["about"])
     assert set(document["about"]) <= set(TABLE_COLUMNS) | {"masking"}
@@ -248,7 +262,7 @@ def test_export_leaves_out_ids_file_names_values_and_names(ws):
         assert value not in text, value
     assert REVIEWER not in text
     for field_id in ("F_SUP", "F_NUM", "F_DATE", "F_AMT", "F_PAYEE"):
-        assert field_id in {r["field_id"] for r in document["tables"]["field_reviews"]}
+        assert feedback_id(slug, "field", field_id) in {r["field_id"] for r in document["tables"]["field_reviews"]}
     assert {"text differs", "amount differs", "date differs", "format only", "filled in", "cleared",
             "not corrected"} <= {r["correction"] for r in document["tables"]["field_reviews"]}
     for invoice in (INV1, INV2, INV3):
@@ -267,7 +281,7 @@ def test_masked_shapes_and_classes_in_field_reviews(ws):
     supplier = field(c1, "F_SUP")
     assert (supplier["kind"], supplier["corrected"], supplier["correction"]) == ("text", True, "text differs")
     assert supplier["assistant_read_masked"] is None and supplier["reviewer_entered_masked"] is None
-    assert supplier["field"] == "Supplier" and supplier["type_id"] == "GASTO"
+    assert supplier["field"] is None and supplier["type_id"] == feedback_id(slug, "type", "GASTO")
     assert supplier["assistant_status"] == "found"
     number = field(c1, "F_NUM")
     assert (number["corrected"], number["correction"]) == (False, "not corrected")
@@ -303,7 +317,7 @@ def test_masked_shapes_and_classes_in_field_reviews(ws):
 
 # -- 3. texts kept as written, ids replaced by codes ------------------------------
 
-def test_reasons_notes_tips_and_proposal_reasons_are_kept_with_codes(ws):
+def test_free_form_text_is_omitted_but_counts_and_outcomes_remain(ws):
     feedback = fb()
     ids = scenario()
     slug = ids["slug"]
@@ -311,21 +325,12 @@ def test_reasons_notes_tips_and_proposal_reasons_are_kept_with_codes(ws):
     c1 = feedback.invoice_code(slug, INV1)
 
     amount = one(document, "field_reviews", invoice=c1, field_id="F_AMT")
-    assert amount["assistant_note"] == NOTE_INV1.replace(INV1, c1)
-
+    assert amount["assistant_note"] is None
     stamp = one(document, "rule_reviews", invoice=c1, rule_id="R3")
-    assert stamp["assistant_message"] == STAMP_MESSAGE
-    reason = stamp["reviewer_reason"]
-    assert reason.startswith("The stamp is on the second page of ")
-    assert c1 in reason and INV1 not in reason
-
-    tip = [r for r in document["tables"]["learnings"] if r["learning_id"] not in {"L001", "L002", "L003"}]
-    assert [r["text"] for r in tip] == [TIP.replace(INV1, c1)]
-    assert one(document, "learnings", learning_id="L001")["text"] == "The total is usually at the bottom right."
-
-    p1 = one(document, "proposals", proposal_id=ids["p1"])
-    assert p1["reason"] == P1_REASON.replace(INV1, c1)
-    assert one(document, "proposals", proposal_id=ids["p2"])["reason"] == "Stamps were judged wrongly."
+    assert stamp["assistant_message"] is None and stamp["reviewer_reason"] is None
+    assert stamp["final_outcome"] == "passed"
+    assert all(tip["text"] is None for tip in document["tables"]["learnings"])
+    assert one(document, "proposals", proposal_id=ids["p1"])["reason"] is None
 
 
 # -- 4. mask_value and classify ----------------------------------------------------
@@ -426,7 +431,7 @@ def test_rule_reviews_and_invoice_counts(ws):
         assert (row["assistant_outcome"], row["final_outcome"], row["overridden"]) == ("passed", "passed", False)
     stamp = rule(c1, "R3")
     assert (stamp["assistant_outcome"], stamp["final_outcome"], stamp["overridden"]) == ("failed", "passed", True)
-    assert stamp["type_id"] == "GASTO"
+    assert stamp["type_id"] == feedback_id(slug, "type", "GASTO")
     # INV2: clearing the total makes the rule fail without the reviewer overriding it.
     total = rule(c2, "R1")
     assert (total["assistant_outcome"], total["final_outcome"], total["overridden"]) == ("passed", "failed", False)
@@ -444,7 +449,7 @@ def test_rule_reviews_and_invoice_counts(ws):
     assert invoices[c1]["check_status"] == "passes"
     assert invoices[c2]["check_status"] == "fails rules"
     for row in invoices.values():
-        assert row["type_id"] == "GASTO"
+        assert row["type_id"] == feedback_id(slug, "type", "GASTO")
         assert row["rules_checked"] == 3
         assert isinstance(row["fields_read"], int) and not isinstance(row["fields_read"], bool)
         assert isinstance(row["checked_at"], str)
@@ -466,15 +471,12 @@ def test_history_rows_keep_setup_changes_and_hide_invoice_details(ws):
     assert {r["who"] for r in history} == {"staff", "assistant"}
 
     rule_edit = [r for r in history if r["action"] == "rules edited"]
-    assert rule_edit
-    assert any("Stamp present" in (r["before"] or "") and "Funding stamp visible" in (r["after"] or "")
-               for r in rule_edit)
+    assert rule_edit and all(r["before"] is None and r["after"] is None for r in rule_edit)
     assert all(r["who"] == "staff" for r in rule_edit)
     project_edit = [r for r in history if r["action"] == "project edited"]
-    assert any((r["before"] or "").find("Period 2025.") >= 0 and "Partner budget agreed in March." in (r["after"] or "")
-               for r in project_edit)
+    assert project_edit and all(r["before"] is None and r["after"] is None for r in project_edit)
     approved = [r for r in history if r["action"] == "proposal approved"]
-    assert approved and any("Read the total in the last line." in (r["after"] or "") for r in approved)
+    assert approved and all(r["before"] is None and r["after"] is None for r in approved)
 
     invoice_rows = [r for r in history if r["action"] in ("invoice checked", "review saved")]
     assert len([r for r in invoice_rows if r["action"] == "invoice checked"]) == 3
@@ -502,7 +504,7 @@ def test_export_logs_counts_and_leaves_files_alone(ws):
 
     filename, data = feedback.export(slug)
 
-    match = re.fullmatch(rf"{slug}-feedback-(\d{{8}})\.json", filename)
+    match = re.fullmatch(r"review-feedback-(\d{8})\.json", filename)
     assert match
     assert match.group(1) in {date.today().strftime("%Y%m%d"), datetime.now(timezone.utc).strftime("%Y%m%d")}
     assert isinstance(data, bytes)
@@ -591,13 +593,13 @@ def test_proposal_keeps_the_corrections_it_was_based_on(ws):
             len(stored[proposal_id]["basis"]["corrections"])
     field_row = one(document, "proposal_basis", proposal_id=ids["p1"], item="field", item_id="F_AMT")
     assert field_row["invoice"] == c1
-    assert field_row["item_name"] == "Total amount"
+    assert field_row["item_name"] is None
     assert field_row["correction"] == "amount differs"
     assert field_row["assistant_read_masked"] == "9.999,99" == field_row["reviewer_entered_masked"]
     rule_row = one(document, "proposal_basis", proposal_id=ids["p1"], item="rule", item_id="R3")
     assert rule_row["invoice"] == c1 and rule_row["correction"] is None
     assert (rule_row["assistant_outcome"], rule_row["reviewer_outcome"]) == ("failed", "passed")
-    assert c1 in rule_row["reviewer_reason"] and INV1 not in rule_row["reviewer_reason"]
+    assert rule_row["reviewer_reason"] is None
     proposal_row = one(document, "proposals", proposal_id=ids["p1"])
     assert proposal_row["basis_recorded"] is True and proposal_row["evidence_count"] == 1
 
@@ -607,22 +609,20 @@ def test_proposal_rows_describe_the_change(ws):
     ids = scenario()
     document = feedback.build(ids["slug"])
     p1 = one(document, "proposals", proposal_id=ids["p1"])
-    assert (p1["kind"], p1["target"], p1["target_name"], p1["status"]) == ("field", "F_AMT", "Total amount", "approved")
+    assert (p1["kind"], p1["target"], p1["target_name"], p1["status"]) == ("field", feedback_id(ids["slug"], "field", "F_AMT"), None, "approved")
     assert p1["changed"] == "hint"
-    assert p1["after"] == "Read the total at the bottom right."
-    assert "Read the total in the last line." in p1["staff_edited_to"]
+    assert p1["after"] is None and p1["staff_edited_to"] is None
     assert isinstance(p1["decided_at"], str) and p1["proposed_by"] == "assistant"
     p2 = one(document, "proposals", proposal_id=ids["p2"])
     assert {k.strip() for k in p2["changed"].split(",")} == {"hint", "description"}
-    assert "hint: Look for the funding stamp." in p2["after"]
-    assert "description: A funding stamp is on the invoice." in p2["after"]
-    assert "; " in p2["after"]
+    assert p2["after"] is None
     assert p2["status"] == "pending" and p2["staff_edited_to"] is None and p2["decided_at"] is None
     assert p2["evidence_count"] == 2 and p2["basis_recorded"] is True
     rules = {r["rule_id"]: r for r in document["tables"]["rules"]}
-    assert set(rules) == {"R1", "R2", "R3"}
-    assert rules["R3"]["enabled"] is True and rules["R3"]["source"] == "Guide, page 5"
-    assert rules["R3"]["status"] == "confirmed" and rules["R3"]["type_id"] == "GASTO"
+    assert set(rules) == {feedback_id(ids["slug"], "rule", rule) for rule in ("R1", "R2", "R3")}
+    stamp = rules[feedback_id(ids["slug"], "rule", "R3")]
+    assert stamp["enabled"] is True and stamp["source"] is None
+    assert stamp["status"] == "confirmed" and stamp["type_id"] == feedback_id(ids["slug"], "type", "GASTO")
 
 
 # -- 11. proposals.py list -------------------------------------------------------------
@@ -741,7 +741,7 @@ def test_project_without_history_proposals_or_learnings_exports_empty_tables(ws)
     assert all(summary[k] == 0 for k in ("reviewed_invoices", "corrected_fields", "overridden_rules", "learnings",
                                          "proposals", "approved_proposals"))
     filename, data = feedback.export(slug)
-    assert filename.startswith("vacio-feedback-")
+    assert filename.startswith("review-feedback-")
     assert json.loads(data)["tables"]["invoices"] == []
 
 
@@ -773,7 +773,7 @@ def test_http_feedback_download_and_summary(api_base):
         disposition = response.headers.get("Content-Disposition", "")
         body = response.read()
     assert "attachment" in disposition
-    assert re.search(rf'filename="?{slug}-feedback-\d{{8}}\.json', disposition)
+    assert re.search(r'filename="?review-feedback-\d{8}\.json', disposition)
     document = json.loads(body.decode("utf-8"))
     assert document["format"] == FORMAT
     assert set(document["tables"]) == set(TABLE_COLUMNS)
@@ -873,7 +873,7 @@ def test_basis_marks_the_corrections_about_the_changed_item(ws):
     assert "1 of them about this item" in proposals.basis_summary(stored[ids["p2"]])
     document = feedback.build(slug)
     flags = {(r["item_id"], r["about_target"]) for r in rows(document, "proposal_basis", proposal_id=ids["p1"])}
-    assert ("F_AMT", True) in flags and ("F_SUP", False) in flags
+    assert (feedback_id(slug, "field", "F_AMT"), True) in flags and (feedback_id(slug, "field", "F_SUP"), False) in flags
 
 
 # -- audit findings ---------------------------------------------------------------------------
@@ -884,7 +884,7 @@ def test_audit_columns_for_assistant_output(ws):
     document = feedback.build(slug)
     c1 = feedback.invoice_code(slug, INV1)
     invoice = one(document, "invoices", invoice=c1)
-    assert (invoice["assistant_questions"], invoice["assistant_summary"]) == (0, "Expense receipt.")
+    assert (invoice["assistant_questions"], invoice["assistant_summary"]) == (0, None)
     standard = one(document, "field_reviews", invoice=c1, field_id="payment_method")
     assert (standard["correction"], standard["corrected"]) == ("not read", False)
     assert one(document, "field_reviews", invoice=c1, field_id="F_AMT")["location_corrected"] is False
@@ -916,4 +916,126 @@ def test_rules_from_shared_files_keep_who_proposed_them(ws):
     rules[1]["proposed_by"] = "assistant"
     common.save_json(base / "rules.json", rules)
     table = {r["rule_id"]: r["proposed_by"] for r in feedback.build(slug)["tables"]["rules"]}
-    assert table == {"R1": "shared rules", "R2": "assistant", "R3": None}
+    assert table == {feedback_id(slug, "rule", "R1"): "shared rules",
+                     feedback_id(slug, "rule", "R2"): "assistant",
+                     feedback_id(slug, "rule", "R3"): None}
+
+
+def test_export_omits_personal_details_in_all_free_text(ws):
+    feedback = fb()
+    ids = scenario()
+    slug = ids["slug"]
+    base = common.project_dir(slug)
+    sensitive = "Fatima received 30,000 XAF at 4 Main Street"
+    path = base / "results" / f"{INV1}.json"
+    result = common.load_json(path)
+    result["summary"] = sensitive
+    result["ai_original"]["summary"] = sensitive
+    for field in result["ai_original"]["fields"].values():
+        field["note"] = sensitive
+    for finding in result["rule_results"]:
+        finding["ai_message"] = sensitive
+        finding["review_reason"] = sensitive
+    common.save_json(path, result)
+    proposals_file = proposals.path(slug)
+    items = common.load_json(proposals_file)
+    for proposal in items:
+        proposal["reason"] = sensitive
+        proposal["before"] = {"hint": sensitive}
+        proposal["after"] = {"hint": sensitive}
+        for item in (proposal.get("basis") or {}).get("corrections") or []:
+            item["assistant_note"] = sensitive
+            item["reviewer_reason"] = sensitive
+    common.save_json(proposals_file, items)
+    learnings = common.load_json(base / "learnings.json")
+    for learning in learnings:
+        learning["text"] = sensitive
+    common.save_json(base / "learnings.json", learnings)
+    common.log(slug, "staff", "project edited", {
+        "changed": [{"what": sensitive, "before": sensitive, "after": sensitive}]
+    })
+
+    _, data = feedback.export(slug)
+    text = data.decode("utf-8")
+    assert sensitive not in text
+    assert "Fatima" not in text
+    assert "30,000 XAF" not in text
+    assert "4 Main Street" not in text
+
+
+def test_simultaneous_first_key_creation_is_stable(ws):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    feedback = fb()
+    slug = scenario()["slug"]
+    barrier = threading.Barrier(8)
+
+    def build_once(_):
+        barrier.wait()
+        document = feedback.build(slug)
+        return tuple(sorted(row["invoice"] for row in document["tables"]["invoices"]))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        exports = list(pool.map(build_once, range(8)))
+    assert len(set(exports)) == 1
+    codes = list(exports[0])
+
+    assert feedback.invoice_code(slug, INV1) in codes
+    assert feedback.lookup(slug, feedback.invoice_code(slug, INV1)) == INV1
+
+
+def test_untrusted_categories_and_identifiers_do_not_leave_export(ws):
+    feedback = fb()
+    slug = scenario()["slug"]
+    base = common.project_dir(slug)
+    sensitive = "Fatima received 30,000 XAF"
+    config_rules = common.load_json(base / "rules.json")
+    config_rules[0]["proposed_by"] = sensitive
+    config_rules[0]["enabled"] = sensitive
+    common.save_json(base / "rules.json", config_rules)
+    learnings = common.load_json(base / "learnings.json")
+    learnings[0]["active"] = {"untrusted": sensitive}
+    common.save_json(base / "learnings.json", learnings)
+    saved_proposals = common.load_json(proposals.path(slug))
+    saved_proposals[0]["after"][sensitive] = "ignored"
+    common.save_json(proposals.path(slug), saved_proposals)
+    common.log(slug, "staff", sensitive, {"invoice": INV1})
+    path = base / "results" / f"{INV1}.json"
+    result = common.load_json(path)
+    result["rules_checked"] = sensitive
+    common.save_json(path, result)
+
+    filename, data = feedback.export(slug)
+    assert filename.startswith("review-feedback-") and slug not in filename
+    text = data.decode("utf-8")
+    assert sensitive not in text
+    assert "Fatima" not in text and "30,000 XAF" not in text
+    document = json.loads(text)
+    assert any(row["proposed_by"] == "other" for row in document["tables"]["rules"])
+    assert any(row["enabled"] is None for row in document["tables"]["rules"])
+    assert any(row["active"] is None for row in document["tables"]["learnings"])
+    assert any(row["action"] == "other" for row in document["tables"]["history"])
+    assert all(sensitive not in row["changed"] for row in document["tables"]["proposals"])
+
+
+def test_untrusted_metadata_is_sanitized_and_ids_are_consistent(ws):
+    feedback = fb()
+    slug = make_project("demo")
+    codes = feedback._Codes(slug)
+    sensitive = "Fatima 30000"
+    tables = {"rules": [{"rule_id": sensitive, "type_id": sensitive,
+                         "status": sensitive, "proposed_by": sensitive}],
+              "invoices": [{"type_id": sensitive, "checked_at": sensitive,
+                            "review_status": sensitive, "rules_checked": sensitive}],
+              "proposal_basis": [{"item": "rule", "item_id": sensitive,
+                                   "assistant_outcome": sensitive}],
+              "history": [{"action": sensitive, "at": sensitive}]}
+    feedback._sanitize_tables(tables, codes)
+    assert sensitive not in json.dumps(tables)
+    assert tables["rules"][0]["rule_id"] == tables["proposal_basis"][0]["item_id"]
+    assert tables["rules"][0]["type_id"] == tables["invoices"][0]["type_id"]
+    assert tables["rules"][0]["status"] == "other"
+    assert tables["invoices"][0]["checked_at"] is None
+    assert tables["invoices"][0]["rules_checked"] is None
+    assert tables["history"][0]["action"] == "other"

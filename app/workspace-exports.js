@@ -256,17 +256,17 @@ function feedbackExport(project) {
     .then(counts => { status.textContent = `In the file now: ${feedbackSummary(counts)}.`; })
     .catch(error => { status.textContent = error.message; });
   return el("section", { class: "card" }, el("h3", { text: "Review feedback for the developers" }),
-    exportMessage("One file with what reviewers corrected, the rule decisions and their reasons, tips, suggested changes and the change history, so the developers can see where the assistant needs to improve."),
-    exportMessage("Each invoice gets a code instead of its name, and the values read from invoices and people's names are left out. Written reasons, notes and tips are included as written, so read them before you send the file."),
+    exportMessage("One file with correction categories, rule outcomes, suggestions and activity counts, so the developers can see where the assistant needs to improve."),
+    exportMessage("Invoice names are replaced by codes. Free-form notes, reasons, summaries, tips and descriptions are left out. Pseudonymous identifiers, dates and value shapes remain and may be sensitive. Review the file before sharing."),
     status,
     el("details", {}, el("summary", { text: "What's in the file" }),
       el("ul", { class: "small" }, [
         "Invoices: type, check result and how many values and findings the reviewer changed.",
         "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
-        "Rule reviews: what the assistant decided, the final decision and the reviewer's reason.",
-        "Rules and tips: the project's rules, who suggested them, and the tips for the assistant.",
-        "Suggested changes: what the assistant suggested, what you decided and the corrections it was based on.",
-        "History: changes to the setup with before and after; invoice events without their values.",
+        "Rule reviews: what the assistant decided and the final decision.",
+        "Rules and tips: identifiers, statuses and who suggested them; tip text is omitted.",
+        "Suggested changes: identifiers, decisions and correction categories.",
+        "History: timestamps, roles and actions; free-form details are omitted.",
       ].map(text => el("li", { text })))),
     el("div", { class: "action-row" }, downloadLink("Download feedback file", "/api/export/feedback.json", project)));
 }
