@@ -145,9 +145,13 @@ def _invoice(slug: str, item_id: str) -> tuple[Path, dict | None]:
 
 def _invoice_traces(slug: str, item_id: str) -> list[Path]:
     results = project_dir(slug) / "results"
-    return [result_path(slug, item_id), results / "archive" / item_id, results / "marked" / item_id,
-            results / "marked" / f"{item_id}-marked.pdf", work_dir(slug, item_id),
-            project_dir(slug) / "invoices" / ".upload-names" / f"{item_id}.json"]
+    marked = results / "marked"
+    prefix = f"{item_id}-page-"
+    legacy_pages = [path for path in marked.glob(f"{prefix}*.png")
+                    if path.name[len(prefix):-len(".png")].isdigit()]
+    return [result_path(slug, item_id), results / "archive" / item_id, marked / item_id,
+            marked / f"{item_id}-marked.pdf", work_dir(slug, item_id),
+            project_dir(slug) / "invoices" / ".upload-names" / f"{item_id}.json", *legacy_pages]
 
 
 def _impact_invoice(slug: str, item_id: str) -> dict:

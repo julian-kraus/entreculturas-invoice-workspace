@@ -1287,3 +1287,32 @@ def test_deletion_waits_for_render_and_leaves_no_page_cache(demo, monkeypatch):
         delete_future.result(timeout=10)
     assert not common.work_dir(demo, "receipt-a").exists()
     assert not (common.project_dir(demo) / "invoices" / "receipt-a.png").exists()
+
+
+def test_invoice_delete_removes_only_its_numbered_legacy_page_images(demo):
+    marked = common.project_dir(demo) / "results" / "marked"
+    marked.mkdir(parents=True, exist_ok=True)
+    owned = [marked / "receipt-a-page-1.png", marked / "receipt-a-page-23.png"]
+    unrelated = [marked / "receipt-a-page-note.png", marked / "receipt-a-other-page-1.png"]
+    for path in owned + unrelated:
+        path.write_bytes(b"synthetic")
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    deletion.delete(demo, "invoice", "receipt-a", expected=impact["expected"])
+    assert all(not path.exists() for path in owned)
+    assert all(path.read_bytes() == b"synthetic" for path in unrelated)
+
+
+def test_interrupted_invoice_delete_restores_legacy_page_images(demo):
+    from review_lock import review_lock
+
+    base = common.project_dir(demo)
+    marked = base / "results" / "marked"
+    marked.mkdir(parents=True, exist_ok=True)
+    page = marked / "receipt-a-page-1.png"
+    page.write_bytes(b"synthetic legacy page")
+    with review_lock(demo):
+        journal = deletion._backup_deletion(demo, "invoice", "receipt-a")
+        page.unlink()
+        deletion._recover_journal(base, journal)
+    assert page.read_bytes() == b"synthetic legacy page"
+    assert not journal.exists()
