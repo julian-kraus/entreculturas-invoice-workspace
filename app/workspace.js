@@ -330,3 +330,19 @@ export async function dismissRuleDetectionFailure(project) {
     if (state.current === project) announceDetection(project, { status: "failed", message: error.message });
   }
 }
+
+export function spreadsheetLiteral(value) {
+  if (typeof value !== "string") return value ?? "";
+  if (/^-\d+(?:[.,]\d+)?%?$/.test(value)) return value;
+  return /^[\t\r\n]/u.test(value) || /^[\s\u200b]*[=+\-@＝＋－＠]/u.test(value) ? "'" + value : value;
+}
+
+export function clipboardTable(data, headings) {
+  const cell = value => {
+    const text = String(spreadsheetLiteral(value));
+    return /[\t\r\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  };
+  return [...(headings ? [data.headers] : []), ...data.rows]
+    .map(row => row.map(cell).join("\t"))
+    .join("\r\n") + "\r\n";
+}

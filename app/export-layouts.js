@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, clone, confirmLeave, copyText, el, notify, projectUrl, state
+  api, askConfirm, button, clipboardTable, clone, confirmLeave, copyText, el, notify, projectUrl, state
 } from "./workspace.js";
 
 const SORTS = [["budget_line,invoice_date", "Budget line, then invoice date"], ["invoice_date", "Invoice date"],
@@ -310,14 +310,6 @@ window.addEventListener("beforeunload", event => {
   } catch { /* Storage is unavailable. */ }
 });
 
-function clipboardTable(data, headings) {
-  const safe = value => {
-    const text = String(value).replace(/[\t\r\n]+/g, " ");
-    return /^[=+@]/.test(text) || (/^-/.test(text) && !/^-\d+(?:[.,]\d+)?%?$/.test(text)) ? `'${text}` : text;
-  };
-  return [...(headings ? [data.headers] : []), ...data.rows].map(row => row.map(safe).join("\t")).join("\r\n") + "\r\n";
-}
-
 function schedulePreview() {
   state.exportPreview = null;
   previewRequest++;
@@ -428,15 +420,11 @@ function actions(layout) {
     if (!data) { notify("The preview is still being updated. Try again in a moment.", true); return; }
     if (!data.row_count) { notify("There are no rows to copy for this selection.", true); return; }
     try {
-      const fresh = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() });
+      const result = await api("POST", "/api/exports/download", { layout, saved_layout: savedLayout(layout),
+        selection: selectionBody(), format: key, original: data.original, rows: data.rows,
+        row_ids: data.row_ids, layout_signature: data.layout_signature });
       if (state.exportPreview !== data) return;
-      if (JSON.stringify(fresh.layout_signature) !== JSON.stringify(data.layout_signature) ||
-          JSON.stringify(fresh.row_ids) !== JSON.stringify(data.row_ids) ||
-          JSON.stringify(fresh.rows) !== JSON.stringify(data.original)) {
-        notify("The invoice data or layout changed. Refresh the table and review your previous edits before copying.", true);
-        return;
-      }
-      copyText(clipboardTable(data, key === "tsv"), message);
+      copyText(result.text, message);
     } catch (error) { notify(`Could not check the current invoice data. Your edits are still in this tab. ${error.message}`, true); }
   };
   const copyButton = (text, key, message, style = "ghost") => el("button", { type: "button", class: style,

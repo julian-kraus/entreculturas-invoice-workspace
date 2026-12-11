@@ -314,8 +314,22 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
 
 # ---------- output ----------
 
-def _one_line(text: str) -> str:
-    return re.sub(r"[\t\r\n]+", " ", text)
+def spreadsheet_literal(value):
+    """Prefix risky text while preserving numeric values and numeric-looking negative text."""
+    if not isinstance(value, str):
+        return value
+    if re.fullmatch(r"-\d+(?:[.,]\d+)?%?", value):
+        return value
+    if value.startswith(("\t", "\r", "\n")) or re.match(r"^[\s\u200b]*[=+\-@＝＋－＠]", value):
+        return "'" + value
+    return value
+
+
+def spreadsheet_row(values):
+    out = io.StringIO(newline="")
+    csv.writer(out, delimiter="\t", lineterminator="\r\n").writerow(
+        [spreadsheet_literal(v) if v is not None else "" for v in values])
+    return out.getvalue()[:-2]
 
 
 def format_cell(value, fmt: str, locale: str = "es") -> str:
@@ -333,7 +347,7 @@ def format_cell(value, fmt: str, locale: str = "es") -> str:
         else:
             text = format(value, "f")
         return text.replace(".", ",") if locale == "es" else text
-    return _one_line(str(value))
+    return str(value)
 
 
 def formatted_rows(table: dict) -> list[list[str]]:
@@ -361,18 +375,20 @@ def apply_export_edits(table: dict, original, edited, row_ids, layout_signature)
 
 def to_tsv(table: dict, header: bool = True) -> str:
     """Tab-separated text that pastes into Excel or LibreOffice as aligned cells."""
-    lines = ([[_one_line(h) for h in table["headers"]]] if header else []) + formatted_rows(table)
-    return "".join("\t".join(cells) + "\r\n" for cells in lines)
+    lines = ([table["headers"]] if header else []) + table["rows"]
+    return "".join(spreadsheet_row([spreadsheet_literal(value) if isinstance(value, str) else
+                                     format_cell(value, fmt, table["locale"])
+                                     for value, fmt in zip(row, table["formats"])]) + "\r\n" for row in lines)
+
 
 
 def to_csv(table: dict) -> bytes:
     """CSV for spreadsheets: ';' with Spanish numbers, ',' with English ones. Text never starts a formula."""
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";" if table["locale"] == "es" else ",", lineterminator="\r\n")
-    safe = lambda text: "'" + text if text[:1] in ("=", "+", "-", "@") else text  # noqa: E731
-    writer.writerow([safe(h) for h in table["headers"]])
+    writer.writerow([spreadsheet_literal(h) for h in table["headers"]])
     for typed, cells in zip(table["rows"], formatted_rows(table)):
-        writer.writerow([safe(text) if isinstance(value, str) else text for value, text in zip(typed, cells)])
+        writer.writerow([spreadsheet_literal(value) if isinstance(value, str) else text for value, text in zip(typed, cells)])
     return ("﻿" + out.getvalue()).encode("utf-8")
 
 
@@ -391,14 +407,15 @@ def to_xlsx(table: dict, title: str) -> bytes:
             cell = sheet.cell(row=number, column=column)
             if isinstance(value, date):
                 cell.value, cell.number_format = value, "DD/MM/YYYY"
-            elif isinstance(value, Decimal) and fmt in ("number", "percent"):
+            elif isinstance(value, Decimal):
                 cell.value = value / 100 if fmt == "percent" else value
                 cell.number_format = "0.00%" if fmt == "percent" else "0.00"
             elif isinstance(value, int):
                 cell.value = value
             else:
-                cell.value = format_cell(value, fmt, table["locale"])
-                cell.data_type = "s"
+                cell.value = value if isinstance(value, str) else format_cell(value, fmt, table["locale"])
+                if spreadsheet_literal(cell.value) != cell.value or cell.data_type == "f":
+                    cell.data_type = "s"
     for column, header in enumerate(table["headers"], start=1):
         sheet.column_dimensions[get_column_letter(column)].width = min(max(len(header) + 2, 12), 40)
     sheet.freeze_panes = "A2"

@@ -341,17 +341,17 @@ def test_tsv_has_header_crlf_and_sanitized_cells(ex):
                  ("Total EUR", "computed:total_eur"))
     table = ex.build_table(config(), [item], lay, {})
     text = ex.to_tsv(table, header=True)
-    assert "\r\n" in text
-    assert "\n" not in text.replace("\r\n", "")
-    lines = text.rstrip("\r\n").split("\r\n")
-    assert lines[0] == "Proveedor\tConcepto\tTotal EUR"
-    assert len(lines) == 2
-    supplier, description, total = lines[1].split("\t")
+    assert text.startswith("Proveedor\tConcepto\tTotal EUR\r\n")
+    assert text.endswith("\r\n")
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t"))
+    assert rows[0] == ["Proveedor", "Concepto", "Total EUR"]
+    assert len(rows) == 2
+    supplier, description, total = rows[1]
     assert supplier == "Proveedor Ejemplo SL" and total == "2000,00"
-    assert "\t" not in description and "\n" not in description and "\r" not in description
-    assert re.fullmatch(r"Material de oficina\s?segunda línea", description.replace("  ", " "))
+    assert description == "Material\tde oficina\nsegunda línea"
     rows_only = ex.to_tsv(table, header=False)
-    assert rows_only.rstrip("\r\n").split("\r\n") == lines[1:]
+    assert rows_only.endswith("\r\n")
+    assert list(csv.reader(io.StringIO(rows_only, newline=""), delimiter="\t")) == rows[1:]
 
 
 def test_issue5_scenario_three_confirmed_one_split_plus_one_unconfirmed(ex):

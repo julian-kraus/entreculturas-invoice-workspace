@@ -44,7 +44,7 @@ from common import (  # noqa: E402
 )
 from export import (  # noqa: E402
     apply_export_edits, available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
-    read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
+    read_layout_file, save_layouts, spreadsheet_row, to_csv, to_tsv, to_xlsx, validate_layout,
 )
 from expenses import (  # noqa: E402
     DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
@@ -449,8 +449,8 @@ class Handler(BaseHTTPRequestHandler):
             has_marked_pdf = target is not None and target.is_relative_to(project_dir(slug).resolve()) and target.is_file()
             return self.send_json({
                 "marked_pdf_url": file_url(target, slug, download=True) if has_marked_pdf else None,
-                "confirmed_row": detail["confirmed_row"],
-                "register_row": register_row(result, load_config(slug)) if detail["confirmed_row"] is not None else None,
+                "confirmed_row": spreadsheet_row(detail["confirmed_row"]) if detail["confirmed_row"] is not None else None,
+                "register_row": spreadsheet_row(register_row(result, load_config(slug))) if detail["confirmed_row"] is not None else None,
                 "results": invoice_results(slug, invoice_id, result) if result else None,
             })
         if path == "/api/export/rules.zip":
@@ -487,10 +487,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(preview(export_table(slug, layout, selection)))
         if path == "/api/exports/download":
             kind = self.query_value("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             layout, selection = self.export_request(slug)
             table = export_table(slug, layout, selection)
+            if kind in ("tsv", "tsv_rows_only"):
+                return self.send_json({"text": to_tsv(table, header=kind == "tsv")})
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             if kind == "xlsx":
                 self.send_bytes(to_xlsx(table, layout["name"]),
@@ -567,12 +569,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(table)
         if path == "/api/exports/download":
             kind = body.get("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
                 table = export_table(slug, layout, body.get("selection") or {})
                 apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
+            if kind in ("tsv", "tsv_rows_only"):
+                return self.send_json({"text": to_tsv(table, header=kind == "tsv")})
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             data = to_xlsx(table, layout["name"]) if kind == "xlsx" else to_csv(table)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"
