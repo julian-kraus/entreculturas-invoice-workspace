@@ -321,6 +321,8 @@ def spreadsheet_literal(value, *, xlsx=False):
     if re.fullmatch(r"-\d+(?:[.,]\d+)?%?", value):
         return value
     if value.startswith(("\t", "\r", "\n")) or re.match(r"^[\s\u200b]*[=+\-@＝＋－＠]", value):
+        lead = len(value) - len(value.lstrip("\t\r\n"))
+        value = " " * lead + value[lead:]
         return value if xlsx else "'" + value
     return value
 
