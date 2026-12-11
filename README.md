@@ -15,19 +15,21 @@ For the team's agreed scope and pilot priorities, see [Product direction](#produ
 
 ## Setup
 
-You need only Claude Code (the Claude desktop app) or Codex (the ChatGPT desktop app), signed in with your own account. The assistant installs everything else into the workspace folder: no administrator rights, nothing installed on the rest of your computer.
+You need a signed-in Claude Code or Codex installation with access to a folder and permission to run commands. Initial setup also needs internet access and a folder where you can install and run programs. You do not need to install Python first. The assistant installs the workspace tools into that folder. Organization security policies may affect installation or execution.
 
 1. Create an empty folder, for example `Invoice workspace` in your Documents.
 2. Open it in your assistant: in Claude Code as a new project, in Codex as a new project (choose to trust the folder when asked).
 3. Paste this message:
 
-   > Set up the invoice workspace from https://github.com/julian-kraus/entreculturas-invoice-workspace in this folder.
+   > Please set up the invoice workspace from https://github.com/julian-kraus/entreculturas-invoice-workspace in this empty folder. Check my operating system and whether the folder is empty, download the repository, read its setup instructions, and install the tools in this folder. Use the workspace's managed Python for scripts rather than assuming Python is installed. Check the installation, open the workspace, and briefly guide me through my first project. Ask before replacing files already here.
 
-   The assistant downloads the files, installs its tools into the folder and checks that everything works. Approve its steps when it asks. This takes a few minutes.
+   The assistant can use Git or download the repository ZIP when Git is unavailable. It installs a local Python runtime and the packages, then checks them. Approve the steps your assistant asks about. If a download or command fails, give the error to the assistant so it can help; keep the folder until the problem is resolved.
 4. Start a new chat in the same folder, so the assistant picks up the workspace skills.
-5. Ask: **"Open the workspace"**. The page opens at http://localhost:8790. Later you can also double-click `start-workspace.command` (Mac) or `start-workspace.bat` (Windows) in the folder.
+5. Ask **"Open the workspace"**. The page opens at http://localhost:8790. Later you can also double-click `start-workspace.command` (Mac) or `start-workspace.bat` (Windows) in the folder. On Linux, ask the assistant to open it. Keep the workspace server running while you use the page.
 6. Choose a project at the top of the page, or **New project**. To work like a colleague, choose **New project** and pick the setup file they shared.
 7. The installed defaults are ready to use. Open **Settings → Assistant settings** to change models or choose **Help** in the main navigation for workspace guidance.
+
+If the page does not open, ask the assistant to check the installation and whether port 8790 is already in use. If your organization blocks downloads or running the launcher, ask its IT team about the specific prompt. Do not remove the folder to troubleshoot before backing up `projects/` as described below.
 
 ## Removing it
 
@@ -44,13 +46,14 @@ Follow [Backup, update and recovery](#backup-update-and-recovery) before removin
 | Recheck a confirmed invoice | Invoice review, then chat | Copy the recheck request. Compare the candidate with the confirmed decision when it returns. The existing confirmed row stays available until you accept the recheck. |
 | Share one invoice's results | Invoice → Export or Settings → Export | Download the marked PDF or CSV, or copy the findings and extracted values as text. These actions use the saved results while your unsaved review edits stay open. |
 | Update the spreadsheet register | Settings → Export | Download the project workbook, or choose a reviewed invoice and copy its confirmed spreadsheet row. |
+| Share feedback counts | Settings → Export | Preview and download aggregate counts of reviews, corrections, tips, proposals and history entries. The file excludes names, invoice details, correction values and history text. Counts can still be sensitive. |
 | Fill in the funder's justification sheet | Settings → Funder sheet | Choose or build a layout with the columns of the funder's sheet in their order, choose the invoices (all confirmed, a filter by type and date, or those ticked in the invoice list with **Export selected**), then **Copy table** or **Copy rows only** and paste into the sheet. Numbers use a decimal comma and dates dd/mm/yyyy. Only invoices with a confirmed review are exported; the preview says how many were left out. **Download Excel** and **Download CSV** use the saved layout. |
 | Share pilot feedback | Settings → Export | Open **Select history entries**, choose the entries to include, then download them as a text file. Expand **Details** to inspect each entry. |
 
 ## Setting up a project
 
-1. Choose **New project** and enter its name. For AEXCID, choose **Template project**. It includes eight invoice types, 117 fields to extract and 118 proposed rules. You can also start with five standard fields, copy a local project’s types, fields and rules, or import a shared setup. Add the project information (dates, exchange rate agreed with the funder, partner names, budget details) in the dialog or later under **Project setup → Project details**; rule proposals and checks use it as context.
-2. Add the funder's guidelines in the New project dialog or later under **Project setup → Project details**. Detection sends readable guideline text, invoice type and field definitions, and existing rules to Codex using your signed-in plan to propose rules. Invoice pages are processed by the assistant used for checking. Proposed rules name the source document and page. For scanned pages without readable text, add a text-readable version or run OCR first.
+1. Choose **New project** and enter its name. **Standard invoice fields** starts with a general invoice type and five fields, with no rules. You can add your own invoice types and fields. **Bundled AEXCID template** includes AEXCID types, fields and proposed rules, plus AEXCID funder, dates and currency; review those details for your project. You can also copy a local project’s setup or import a shared setup. Add project information such as dates, exchange rate agreed with the funder, partners and budget details in the dialog or later under **Project setup → Project details**. Rule proposals and checks use this information as context.
+2. Add the funder's guidelines in the New project dialog or later under **Project setup → Project details**. Automatic detection requires the Codex command-line program to be installed and signed in. It sends readable guideline text, invoice type and field definitions, and existing rules to Codex using your signed-in plan to propose rules. If Codex is unavailable, you can ask your assistant in chat to propose rules. Invoice pages are processed by the assistant used for checking. Proposed rules name the source document and page. For scanned pages without readable text, add a text-readable version or run OCR first.
 3. Open **Inbox** to review proposed rules and description changes. Edit the proposed wording directly in the Inbox. Confirm one item, or use **Confirm all** to review the count and confirm every item matching the invoice-type filter. Confirmed rules appear under **Rules**, where you can filter by invoice type. Rejected items leave the Inbox and their decisions stay in History. An invoice with no applicable project rules is labeled explicitly.
 4. Use **Add invoice type**, **Add field** or **Add a rule** to create an item. **Add** saves it immediately. New rules go to the Inbox for review. Use **Save changes** above an editor to keep changes to existing items. In **Edit rule**, **Done** returns to the rule. After an edit, choose **Save changes** or **Discard**.
 5. Under **Project details**, enter the exchange rate from your own exchange-rate file: how many units of the local currency make 1 euro. Without it, euro amounts stay empty. Under **Fields to extract**, **Use in export as** says which column of the expense list each field fills.

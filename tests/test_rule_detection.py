@@ -18,7 +18,7 @@ def test_manual_proposals_report_matches_across_statuses_and_batch(tmp_path, mon
     path = common.project_dir(slug) / "rules.json"
     common.save_json(path, [{"id": "P001", "name": "Date present", "type_id": "ALL", "status": "rejected"}])
     base = {"name": " date   PRESENT ", "description": "Include a date.", "hint": "Invoice",
-            "type_id": "ALL", "source": "source.txt, page 1", "check": "visual"}
+            "type_id": "ALL", "source": "source.txt, page 1", "check": "visual", "reason": "The source requires a date."}
     fresh = base | {"name": "Signature present"}
     skipped = []
     assert len(rules.propose(slug, [base, fresh, fresh], skipped=skipped)) == 1

@@ -86,6 +86,13 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
     invoice_type = next((item.get("name") for item in config["invoice_types"] if item["id"] == type_id), None)
     labels = {item["name"]: item.get("label") for item in config["fields"] if item["type_id"] == type_id}
     review = result.get("review") or {}
+    from bundles import final_supplier_invoices
+    supplier_fields = [
+        {"id": f"supplier_invoice_{index}.{name}", "name": f"Supplier invoice {index} · {labels.get(name) or name}",
+         "value": field.get("value"), "status": field.get("status"), "corrected": field.get("corrected", False)}
+        for index, supplier in enumerate(final_supplier_invoices(result), 1)
+        for name, field in supplier.get("fields", {}).items()
+    ]
     return {
         "project": slug, "project_name": config["project"].get("name") or slug,
         "invoice": invoice_id, "file": result.get("display_file") or result.get("file") or invoice_id,
@@ -101,7 +108,7 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
             {"id": name, "name": labels.get(name) or name, "value": field.get("value"),
              "status": field.get("status"), "corrected": field.get("corrected", False)}
             for name, field in final_fields(result).items()
-        ],
+        ] + supplier_fields,
     }
 
 
@@ -121,6 +128,9 @@ def build(slug: str, who: str = "assistant") -> str:
                      "Assistant outcome", "Assistant explanation", "Reviewer reason"])
     fields_sheet = book.create_sheet("Fields")
     fields_sheet.append(["Invoice", "Field", "Value", "Status", "Corrected by reviewer"])
+    suppliers_sheet = book.create_sheet("Supplier invoices")
+    suppliers_sheet.append(["Bundle", "Supplier invoice", "Page", "Field", "Value", "Status", "Corrected by reviewer"])
+    from bundles import final_supplier_invoices
     for result in results:
         fields = final_fields(result)
         summary.append(summary_row(result, type_names))
@@ -136,7 +146,12 @@ def build(slug: str, who: str = "assistant") -> str:
         for name, field in fields.items():
             fields_sheet.append([result.get("invoice"), name, field.get("value"), field.get("status"),
                                  "yes" if field.get("corrected") else ""])
-    for sheet in (summary, register, findings, fields_sheet):
+        for index, supplier in enumerate(final_supplier_invoices(result), 1):
+            for name, field in supplier.get("fields", {}).items():
+                suppliers_sheet.append([result.get("invoice"), index, supplier.get("page"), name,
+                                        field.get("value"), field.get("status"),
+                                        "yes" if field.get("corrected") else ""])
+    for sheet in (summary, register, findings, fields_sheet, suppliers_sheet):
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for index, column in enumerate(sheet.columns, start=1):

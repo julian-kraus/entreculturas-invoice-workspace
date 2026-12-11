@@ -249,6 +249,30 @@ function historyExports(project) {
   return el("section", { class: "card" }, el("h3", { text: "Project history" }), history);
 }
 
+function feedbackExports(project) {
+  const details = el("details");
+  const preview = el("div", { class: "export-options" });
+  details.append(el("summary", { text: "Preview feedback counts" }), preview);
+  details.addEventListener("toggle", async () => {
+    if (!details.open) return;
+    const loading = el("p", { role: "status", text: "Loading feedback counts…" });
+    preview.replaceChildren(loading);
+    try {
+      const feedback = await api("GET", "/api/export/feedback", undefined, project);
+      if (!loading.isConnected || state.current !== project || !details.open) return;
+      const content = JSON.stringify(feedback, null, 2) + "\n";
+      preview.replaceChildren(
+        el("pre", { text: content }),
+        button("Download feedback counts", () => downloadText(content, "application/json;charset=utf-8", "feedback-counts.json")));
+    } catch (error) {
+      if (loading.isConnected) loading.textContent = error.message;
+    }
+  });
+  return el("section", { class: "card" }, el("h3", { text: "Feedback counts" }),
+    exportMessage("Preview the complete file before sharing. It contains aggregate counts of confirmed reviews, corrections, tips, proposals and history entries. It excludes names, invoice details, correction values and history text. Counts can still be sensitive."),
+    details);
+}
+
 export async function loadExports() {
   const panel = document.getElementById("export-body");
   const project = state.current;
@@ -283,6 +307,6 @@ export async function loadExports() {
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
         workbookButton("Download setup workbook", "/api/export/setup.xlsx", project))),
-    historyExports(project));
+    historyExports(project), feedbackExports(project));
   await invoiceOptions?.loadSelected?.();
 }

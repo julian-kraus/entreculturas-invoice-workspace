@@ -47,11 +47,11 @@ from expenses import DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normaliz
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
-from proposals import decide as decide_proposal, pending as pending_proposals  # noqa: E402
+from proposals import decide as decide_proposal, feedback_summary, pending as pending_proposals  # noqa: E402
 from report import build as build_report, build_setup, invoice_results, register_row  # noqa: E402
 from review_lock import review_lock  # noqa: E402
 from share_rules import export_bytes as export_rule_archive
-from rules import CHECKS  # noqa: E402
+from rules import CHECKS, set_rule_status, validate_edited_check  # noqa: E402
 from values import parse_amount  # noqa: E402
 from sync_skills import CLAUDE_MODELS, EFFORTS, SETTINGS_FILE, load_settings, sync, validate  # noqa: E402
 
@@ -152,68 +152,6 @@ def save_settings(body: dict) -> dict:
     except WorkspaceError:
         pass
     return {"settings": settings, "changes": len(changes["changed"])}
-
-
-def validate_edited_check(slug: str, rule: dict, edits: dict) -> None:
-    if "severity" in edits and rule["severity"] not in ("error", "warning"):
-        raise WorkspaceError("Choose a valid severity.")
-    if not edits.keys() & {"check", "field", "type_id", "value"}:
-        return
-    config = load_config(slug)
-    scope, check = rule.get("type_id"), rule.get("check")
-    if scope != "ALL" and scope not in {item["id"] for item in config["invoice_types"]}:
-        raise WorkspaceError("Choose an invoice type from this project.")
-    if check not in CHECKS:
-        raise WorkspaceError("Choose how this rule is checked.")
-    if check == "visual":
-        return
-    fields = {f["name"] for f in config["fields"] if scope == "ALL" or f["type_id"] == scope}
-    if not rule.get("field") or rule["field"] not in fields:
-        raise WorkspaceError("Choose a field that exists for this invoice type.")
-    value = str(rule.get("value") or "")
-    if check == "range":
-        bounds = value.split(",")
-        if len(bounds) != 2 or not any(b.strip() for b in bounds):
-            raise WorkspaceError("Enter the range as minimum,maximum. Either limit can be empty.")
-        low, high = (parse_amount(b) for b in bounds)
-        if any(b.strip() and n is None for b, n in zip(bounds, (low, high))) or (low is not None and high is not None and low > high):
-            raise WorkspaceError("Enter valid lower and upper limits.")
-    if check == "enum" and not any(v.strip() for v in value.split(",")):
-        raise WorkspaceError("Enter at least one allowed value.")
-    if check == "regex":
-        try:
-            re.compile(value)
-        except re.error as error:
-            raise WorkspaceError("Enter a valid pattern.") from error
-
-
-def set_rule_status(slug: str, rule_id: str, status: str, who: str, expected: dict | None = None,
-                    edits: dict | None = None) -> dict:
-    if status not in ("confirmed", "proposed", "rejected"):
-        raise WorkspaceError("Unknown status.")
-    path = project_dir(slug) / "rules.json"
-    rules = load_json(path, [])
-    rule = next((r for r in rules if r.get("id") == rule_id), None)
-    if rule is None:
-        raise WorkspaceError("This rule no longer exists.")
-    if expected is not None and rule != expected:
-        raise WorkspaceError("This rule changed. Reopen Project setup to review the latest version.")
-    before = dict(rule)
-    if edits:
-        editable = {"name", "description", "hint", "source", "type_id", "check", "severity", "field", "value", "enabled"}
-        if status != "confirmed" or not edits.keys() <= editable:
-            raise WorkspaceError("Only rule settings can be edited when confirming.")
-        for key, value in edits.items():
-            if not isinstance(value, bool if key == "enabled" else str):
-                raise WorkspaceError(f"Invalid value for {key}.")
-        if "name" in edits and not edits["name"].strip():
-            raise WorkspaceError("Enter a rule name before confirming.")
-        rule.update(edits)
-        validate_edited_check(slug, rule, edits)
-    rule["status"] = status
-    save_json(path, rules)
-    log(slug, who, "rules edited", describe_changes([before], [rule]))
-    return rule
 
 
 def decide_inbox(slug: str, body: dict) -> dict:
@@ -414,7 +352,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path == "/api/rule-detection/status")
+        slug = self.scoped_project(required=path.startswith(invoice_export) or path in ("/api/rule-detection/status", "/api/export/feedback"))
         if path == "/api/rule-detection/status":
             return self.send_json(detect_rules.status(slug))
         if path == "/api/config":
@@ -446,6 +384,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/proposals":
             rules = [r for r in load_config(slug)["rules"] if r.get("status") == "proposed"]
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
+        if path == "/api/export/feedback":
+            return self.send_json(feedback_summary(slug))
         if path.startswith(invoice_export):
             invoice_id = check_id(path.removeprefix(invoice_export), "invoice")
             detail = result_store.detail_state(slug, invoice_id)
@@ -619,6 +559,12 @@ class Handler(BaseHTTPRequestHandler):
             before = load_json(file, [] if kind is list else {})
             if "expected" in body and before != body["expected"]:
                 raise WorkspaceError("Someone changed this setup. Reopen Project setup to review the latest version.")
+            if part == "rules":
+                previous = {item["id"]: item for item in before}
+                for item in value:
+                    old = previous.get(item["id"], {})
+                    changed = {key: item[key] for key in item if item.get(key) != old.get(key)}
+                    validate_edited_check(slug, item, changed)
             save_json(file, value)
             changes = describe_changes(before, value)
             if changes["changed"]:

@@ -107,9 +107,12 @@ def parse_date(value) -> date | None:
         if year < 100:
             year += 2000
         return _safe_date(year, month, day)
-    match = re.search(r"(\d{1,2})\s*(?:de\s+)?([a-z]+)\.?\s*(?:de\s+)?(\d{4})", text)
+    match = re.search(r"(\d{1,2})[\s-]*(?:de\s+)?([a-z]+)\.?[\s-]*(?:de\s+)?(\d{4})", text)
     if match and match.group(2) in MONTHS:
         return _safe_date(int(match.group(3)), MONTHS[match.group(2)], int(match.group(1)))
+    match = re.search(r"\b([a-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})\b", text)
+    if match and match.group(1) in MONTHS:
+        return _safe_date(int(match.group(3)), MONTHS[match.group(1)], int(match.group(2)))
     return None
 
 
