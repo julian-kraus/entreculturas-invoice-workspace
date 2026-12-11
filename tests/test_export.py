@@ -166,6 +166,55 @@ def test_each_computed_source(ex):
                    "budget_line": "A.6", "type_name": "Suministros", "status": "passes"}
 
 
+def test_invoice_notes_across_formats_and_layouts(ex):
+    item = res("f-notes", lines=[{"percent": "50"}, {"percent": "50"}])
+    item.update(summary='=Summary, "quoted";\tline\nbreak 1.03.08 / 1.03.09',
+                questions=["+Question?\tMore"], rule_results=[
+                    {"rule_id": key, "name": key, "outcome": outcome, "message": message}
+                    for key, outcome, message in [("pass", "passed", "fine"), ("fail", "failed", "old reason"),
+                                                  ("unclear", "unclear", "uncertain"),
+                                                  ("na", "not_applicable", "not needed")]])
+    item["review"].update(rules={"fail": "passed"}, rule_reasons={"fail": "reviewer's reason"})
+    other = res("f-other") | {"summary": "other invoice secret"}
+    lay = layout(("Notes", "computed:invoice_notes"), locale="en")
+    table = ex.build_table(config(), [item, other], lay, {"invoices": ["f-notes"]})
+    rows = ex.preview(table)["rows"]
+    assert len(rows) == 2 and rows[0] == rows[1]
+    text = rows[0][0]
+    for expected in ["Summary:", "Findings:", "Questions:", "1.03.08 / 1.03.09", "pass: passed",
+                     "fail: passed (reviewer changed): reviewer's reason", "unclear: unclear", "na: not_applicable",
+                     '+Question? More', '"quoted"']:
+        assert expected in text
+    assert "old reason" not in text and "other invoice secret" not in text
+    assert not any(c in text for c in "\t\r\n")
+    for header in (True, False):
+        parsed = list(csv.reader(io.StringIO(ex.to_tsv(table, header=header), newline=""), delimiter="\t"))
+        assert parsed[int(header):] == rows
+    parsed_csv = list(csv.reader(io.StringIO(ex.to_csv(table).decode("utf-8-sig"), newline="")))
+    assert parsed_csv[1:] == rows
+    sheet = load_workbook(io.BytesIO(ex.to_xlsx(table, "Notes"))).active
+    assert [[sheet.cell(i, 1).value] for i in (2, 3)] == rows
+    assert sheet.cell(2, 1).data_type == "s"
+    assert any(source["source"] == "computed:invoice_notes" and source["available"]
+               for source in ex.available_sources(config()))
+    imported = ex.read_layout_file(ex.layout_file(lay), [], config())
+    assert imported["layout"]["columns"] == lay["columns"] and not imported["unavailable"]
+
+
+def test_invoice_notes_empty_sections_and_length(ex):
+    item = res("empty")
+    assert ex.invoice_notes(item, "en") == "Summary: none | Findings: none | Questions: none"
+    assert ex.invoice_notes(item, "es") == "Resumen: ninguno | Observaciones: ninguno | Preguntas: ninguno"
+    item["summary"] = "x" * 40000
+    notes = ex.invoice_notes(item, "en")
+    assert len(notes) == 32767 and notes.endswith("… (continues in the PDF)")
+    lay = layout(("Notes", "computed:invoice_notes"), locale="en")
+    table = ex.build_table(config(), [item], lay, {})
+    preview = ex.preview(table)
+    ex.apply_export_edits(table, preview["rows"], preview["rows"], preview["row_ids"], preview["layout_signature"])
+    assert load_workbook(io.BytesIO(ex.to_xlsx(table, "Notes"))).active.cell(2, 1).value == notes
+
+
 def test_blank_and_constant_sources(ex):
     lay = layout(("Proveedor", "field:supplier"), ("Observaciones", "blank"), ("Financiador", "constant:AEXCID 2025"),
                  ("Vacía", "constant:"))
@@ -972,7 +1021,9 @@ def test_edited_download_requires_matching_layout_and_limits_cells(http):
     assert "Changed" in response.body.decode("utf-8-sig")
     changed = layout(("Supplier", "constant:Equal", "text"))
     assert http(f"/api/exports/download?project={slug}", payload | {"layout": changed}, method="POST").status == 400
-    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 10001]]}, method="POST").status == 400
+    longest = ok(http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32767]]}, method="POST"))
+    assert "a" * 32767 in longest.body.decode("utf-8-sig")
+    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32768]]}, method="POST").status == 400
 
 
 def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):

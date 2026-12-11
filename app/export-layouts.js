@@ -7,6 +7,8 @@ const SORTS = [["budget_line,invoice_date", "Budget line, then invoice date"], [
 const LOCALES = [["es", "Spanish: 1234,56"], ["en", "English: 1234.56"]];
 const FORMATS = [["", "Automatic"], ["text", "As read"], ["date", "Date 31/12/2025"], ["number", "Number 1234,56"],
   ["percent", "Percent"]];
+const CELL_LIMIT = 32767;
+const CELL_LIMIT_MESSAGE = "A cell can contain at most 32,767 characters.";
 let previewRequest = 0;
 let previewTimer = null;
 let editingLayout = false;
@@ -365,20 +367,20 @@ async function loadPreview() {
     el("div", { class: "table-wrap" }, el("table", { class: "plain", "aria-labelledby": "export-preview-status" },
       el("thead", {}, el("tr", {}, data.headers.map(h => el("th", { scope: "col", text: h })))),
       el("tbody", {}, data.rows.map((row, i) => el("tr", {}, row.map((cell, j) => el("td", {},
-        el("input", { type: "text", value: cell, maxlength: "10000", disabled: !compatible, "aria-label": `${data.headers[j] || "Column " + (j + 1)}, row ${i + 1}`,
+        el("input", { type: "text", value: cell, maxlength: String(CELL_LIMIT), disabled: !compatible, "aria-label": `${data.headers[j] || "Column " + (j + 1)}, row ${i + 1}`,
           onbeforeinput: event => {
             const input = event.target;
-            if (event.data && input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length > 10000) {
+            if (event.data && input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length > CELL_LIMIT) {
               event.preventDefault();
-              notify("A cell can contain at most 10,000 characters.", true);
+              notify(CELL_LIMIT_MESSAGE, true);
             }
           },
           onpaste: event => {
             const input = event.target;
             const text = event.clipboardData?.getData("text") || "";
-            if (input.value.length - (input.selectionEnd - input.selectionStart) + text.length > 10000) {
+            if (input.value.length - (input.selectionEnd - input.selectionStart) + text.length > CELL_LIMIT) {
               event.preventDefault();
-              notify("A cell can contain at most 10,000 characters. Shorten the pasted text and try again.", true);
+              notify(CELL_LIMIT_MESSAGE, true);
             }
           },
           oninput: event => {

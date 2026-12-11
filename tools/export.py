@@ -40,7 +40,14 @@ COMPUTED = {
     "order_number": "Running number", "budget_line": "Budget line", "type_name": "Invoice type",
     "total_eur": "Total in EUR", "share_percent": "Share charged (%)", "imputed_eur": "Charged amount in EUR",
     "funder_amount": "Charged to funder", "other_amount": "Charged to other entities",
-    "payment": "Payment date and method", "status": "Check result",
+    "payment": "Payment date and method", "status": "Check result", "invoice_notes": "Invoice notes and findings",
+}
+CELL_LIMIT = 32767
+NOTES_TEXT = {
+    "en": {"summary": "Summary", "findings": "Findings", "questions": "Questions", "empty": "none",
+           "reviewed": "reviewer changed", "continues": "… (continues in the PDF)"},
+    "es": {"summary": "Resumen", "findings": "Observaciones", "questions": "Preguntas", "empty": "ninguno",
+           "reviewed": "cambiado por el revisor", "continues": "… (continúa en el PDF)"},
 }
 MONEY = {"field:total_local", "computed:total_eur", "computed:imputed_eur", "computed:funder_amount",
          "computed:other_amount"}
@@ -284,6 +291,35 @@ def _typed(value, fmt: str):
     return value
 
 
+def invoice_note_sections(result: dict) -> dict:
+    """Return the displayed invoice's final notes for reuse by export formats."""
+    displayed = record_for_display(result) or {}
+    return {"summary": displayed.get("summary") or "", "findings": displayed.get("rule_results") or [],
+            "questions": displayed.get("questions") or []}
+
+
+def invoice_notes(result: dict, locale: str) -> str:
+    labels = NOTES_TEXT[locale]
+    sections = invoice_note_sections(result)
+
+    def single_line(value):
+        return re.sub(r"[\t\r\n]+", " ", str(value)).strip()
+
+    findings = []
+    for finding in sections["findings"]:
+        marker = f" ({labels['reviewed']})" if finding.get("overridden") else ""
+        name = single_line(finding.get("name") or finding.get("rule_id") or labels["empty"])
+        outcome = single_line(finding.get("outcome") or labels["empty"])
+        reason = single_line(finding.get("message") or labels["empty"])
+        findings.append(f"{name}: {outcome}{marker}: {reason}")
+    values = [single_line(sections["summary"]), "; ".join(findings),
+              "; ".join(single_line(question) for question in sections["questions"] if question)]
+    text = " | ".join(f"{labels[key]}: {value or labels['empty']}"
+                      for key, value in zip(("summary", "findings", "questions"), values))
+    suffix = labels["continues"]
+    return text if len(text) <= CELL_LIMIT else text[:CELL_LIMIT - len(suffix)] + suffix
+
+
 def build_table(config: dict, results: list[dict], layout: dict, selection: dict) -> dict:
     """Rows for the chosen invoices: confirmed ones only, one row per expense line, sorted by the layout."""
     validate_layout(layout)
@@ -298,7 +334,8 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
         chosen = [result for result in results if _matches(result, config, type_id, start, end)]
     confirmed = [r for r in chosen if ((r.get("review") or {}).get("status")) == "confirmed"]
     position = {result["invoice"]: index for index, result in enumerate(chosen)}
-    lines = [line for result in confirmed for line in expense_lines(result, config)]
+    lines = [line | {"invoice_notes": invoice_notes(result, layout.get("locale", "es"))}
+             for result in confirmed for line in expense_lines(result, config)]
     lines.sort(key=lambda line: _sort_key(line, layout.get("sort", DEFAULT_SORT), position))
     columns = layout["columns"]
     formats = [column.get("format") or default_format(column["source"]) for column in columns]
@@ -368,7 +405,7 @@ def apply_export_edits(table: dict, original, edited, row_ids, layout_signature)
         raise WorkspaceError("The invoice data or layout changed since this table was prepared. Refresh the table before downloading.")
     if (not isinstance(edited, list) or len(edited) != len(current) or
             any(not isinstance(row, list) or len(row) != len(table["headers"]) or
-                any(not isinstance(cell, str) or len(cell) > 10000
+                any(not isinstance(cell, str) or len(cell) > CELL_LIMIT
                     for cell in row) for row in edited)):
         raise WorkspaceError("The edited table contains invalid values.")
     for i, row in enumerate(edited):
