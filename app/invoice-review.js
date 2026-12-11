@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, confirmLeave, copyText, el, notify, pill, projectUrl, promptButton, state, when
+  api, askConfirm, button, confirmDelete, confirmLeave, copyText, el, notify, pill, projectUrl, promptButton, state, when
 } from "./workspace.js";
 
 const STATUS_LABEL = {
@@ -238,6 +238,28 @@ function invoiceHeader(filename, ...actions) {
     actions.length ? el("div", { class: "action-row" }, actions) : null);
 }
 
+function deleteInvoiceButton(id, filename) {
+  const project = state.current;
+  const scope = invoiceScope;
+  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog", text: "Delete invoice",
+    onclick: async event => {
+      const trigger = event.currentTarget;
+      if (state.reviewDirty && !(await confirmLeave())) return;
+      if (!currentInvoiceScope(project, scope) || state.selected !== id) return;
+      try {
+        const answer = await confirmDelete("invoice", id, { trigger });
+        if (answer !== "deleted" || !currentInvoiceScope(project, scope)) return;
+        Object.assign(state, { selected: null, detail: null, reviewDirty: false });
+        state.exportPick.delete(id);
+        state.detailRequest++;
+        displayInvoiceView(false);
+        notify(`Deleted "${filename}".`);
+        await loadInvoices();
+        document.getElementById("invoice-list")?.querySelector("button, a, [tabindex]")?.focus({ preventScroll: true });
+      } catch (error) { notify(error.message, true); }
+    } });
+}
+
 export async function selectInvoice(id, refresh = false, project = state.current) {
   const scope = invoiceScope;
   if (!currentInvoiceScope(project, scope)) return;
@@ -388,7 +410,7 @@ function renderDetail(filename) {
       `Check ${basePrompt} against this project's confirmed rules only if it is still unchecked.`, project, invoiceScope);
   const exportAction = result ? el("button", { type: "button", class: "ghost", text: "Export", "aria-haspopup": "dialog",
     "data-export-invoice": id, "data-export-project": project }) : null;
-  const header = invoiceHeader(filename, ...[exportAction, checkRequest].filter(Boolean));
+  const header = invoiceHeader(filename, ...[exportAction, checkRequest, deleteInvoiceButton(id, filename)].filter(Boolean));
   const container = document.getElementById("invoice-detail");
   if (!result) {
     container.replaceChildren(header, el("p", { text: "Paste the check request into your project chat. The findings will appear here." }), viewer(pages, []));
@@ -718,7 +740,8 @@ function fieldsTable(result, marks, pages, readOnly = false) {
   const byName = new Map(configured.map(f => [f.name, f]));
   for (const f of state.config.standard_fields || []) if (!byName.has(f.name)) byName.set(f.name, f);
   for (const name of Object.keys(original)) if (!byName.has(name)) byName.set(name, { name, label: name });
-  const items = [...byName.values()].map(f => {
+  // Switched-off fields stay saved but are not shown; they come back when switched on.
+  const items = [...byName.values()].filter(f => f.enabled !== false).map(f => {
     const read = original[f.name] || {};
     const corrected = Object.hasOwn(previous, f.name);
     const value = corrected ? previous[f.name] : read.value;

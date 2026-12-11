@@ -426,6 +426,12 @@ def save_layouts(slug: str, layouts, who: str) -> int:
 
 
 def load_results(slug: str) -> list[dict]:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _load_results(slug)
+
+
+def _load_results(slug: str) -> list[dict]:
     """Every invoice of the project with its result as shown on the page; unchecked invoices have none."""
     return [(record_for_display(load_json(result_path(slug, invoice_id))) or {}) | {"invoice": invoice_id}
             for invoice_id in invoice_files(slug)]
@@ -440,7 +446,9 @@ def make_selection(invoices: str | None = None, type_id: str | None = None, date
 
 
 def export_table(slug: str, layout: dict, selection: dict) -> dict:
-    return build_table(load_config(slug), load_results(slug), layout, selection)
+    from review_lock import review_lock
+    with review_lock(slug):
+        return build_table(load_config(slug), load_results(slug), layout, selection)
 
 
 def main() -> int:

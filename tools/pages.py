@@ -65,6 +65,12 @@ def detect_orientation(image: Image.Image) -> dict:
 
 
 def render(slug: str, invoice_id: str, expected_digest: str | None = None) -> list[dict]:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _render(slug, invoice_id, expected_digest)
+
+
+def _render(slug: str, invoice_id: str, expected_digest: str | None = None) -> list[dict]:
     source = invoice_path(slug, invoice_id)
     root = work_dir(slug, invoice_id) / "page-sets"
     root.mkdir(parents=True, exist_ok=True)

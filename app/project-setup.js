@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, clone, compareLabels, confirmLeave, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
+  api, askConfirm, button, clone, compareLabels, confirmDelete, confirmLeave, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
 
 const CHECK_LABEL = {
@@ -241,7 +241,7 @@ function guidelinesView() {
     el("h3", { text: "Funder guidelines" }),
     el("p", { class: "muted small", text: "Added guidelines are sent to Codex using your signed-in plan to detect proposed rules." }),
     el("div", { class: "guideline-upload-results" }, guidelineUploadResults),
-    files.length ? el("ul", {}, files.map(name => el("li", { text: name }))) :
+    files.length ? el("ul", { class: "guideline-files" }, files.map(name => el("li", {}, el("span", { text: name }), deleteButton("guideline", name, name)))) :
       el("p", { class: "muted", text: state.config.rules.length ? "This setup contains rules. Add the source guidelines here so staff can verify them." : "Add the project guidelines, then ask the assistant to propose rules." }),
     el("div", { class: "action-row" }, picker, button("Add guidelines", () => picker.click()),
       files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${project}". Include the source (file and page, or project information) for each proposal.`) : null));
@@ -585,8 +585,79 @@ async function decideInbox(entries, approve, batch, trigger) {
 
 function decisionButtons(item, kind) {
   const decide = (approve, e) => decideInbox([{ kind, item }], approve, false, e.currentTarget);
+  const original = kind === "rule" && state.config.rules.find(rule => rule.id === item.id);
   return el("div", { class: "action-row", role: "group", "aria-label": item.name || item.target_name || item.id },
+    original ? deleteButton("rule", original, original.name || "this rule") : null,
     button("Reject", e => decide(false, e)), button(kind === "rule" ? "Confirm" : "Approve", e => decide(true, e), "primary"));
+}
+
+const PART_OF = { rule: "rules", invoice_type: "invoice_types", field: "fields", tip: "learnings" };
+const IN_USE_KEY = { rules: "enabled", invoice_types: "enabled", fields: "enabled", learnings: "active" };
+
+function isOff(part, item) { return item[IN_USE_KEY[part]] === false; }
+
+// Off items go to the end of their list, keeping their order otherwise.
+function onFirst(part, items) {
+  return [...items.filter(item => !isOff(part, item)), ...items.filter(item => isOff(part, item))];
+}
+
+function setupIdle() {
+  if (!state.setupDirty) return true;
+  notify("Save or discard your changes first.", true);
+  return false;
+}
+
+// Switch one item on or off and save it straight away, like ticking "In use" and saving.
+async function saveInUse(part, id, inUse, trigger) {
+  const project = loadedProject;
+  if (!setupIdle() || project !== state.current) return;
+  const value = clone(state.config[part]);
+  const item = value.find(entry => entry.id === id);
+  if (!item) return;
+  item[IN_USE_KEY[part]] = inUse;
+  if (trigger) trigger.disabled = true;
+  try {
+    await api("PUT", `/api/config/${part}`, { value, expected: state.config[part] }, project);
+    notify(inUse ? "Switched on." : "Switched off. You can switch it on again at any time.");
+    await loadSetup();
+  } catch (error) {
+    notify(error.message, true);
+    if (trigger?.isConnected) trigger.disabled = false;
+  }
+}
+
+function deleteButton(kind, item, label, text = "Delete") {
+  const project = loadedProject;
+  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog",
+    "aria-label": `${text} ${label}`, text, onclick: async event => {
+      const trigger = event.currentTarget;
+      if (!setupIdle() || project !== state.current) return;
+      try {
+        const answer = await confirmDelete(kind, item.id ?? item, { trigger });
+        if (project !== state.current || state.tab !== "setup") return;
+        if (answer === "switch-off") {
+          await saveInUse(PART_OF[kind], item.id, false);
+          document.querySelector(`[aria-label="${CSS.escape(`Switch on ${label}`)}"]`)?.focus();
+        }
+        if (answer === "deleted") {
+          notify(`Deleted "${label}".`);
+          await loadSetup();
+          document.querySelector(`[data-sub="${CSS.escape(state.setupSub)}"]`)?.focus();
+        }
+      } catch (error) { notify(error.message, true); }
+    } });
+}
+
+function switchOnButton(part, item, label) {
+  return el("button", { type: "button", class: "ghost", "aria-label": `Switch on ${label}`, text: "Switch on",
+    onclick: event => saveInUse(part, item.id, true, event.currentTarget) });
+}
+
+function itemHead(part, kind, item, label, ...extra) {
+  const off = isOff(part, item);
+  return el("div", { class: "head" }, el("div", { class: "item-title" }, el("b", { text: label }), ...extra,
+    off ? el("span", { class: "pill off", text: "Off" }) : null),
+    el("div", { class: "action-row" }, off ? switchOnButton(part, item, label) : null, deleteButton(kind, item, label)));
 }
 
 function rowError(kind, id) {
@@ -648,14 +719,18 @@ function ruleRow(rule) {
     rule.hint ? el("p", { text: `Where to look: ${rule.hint}` }) : null,
     el("p", { class: "muted small", text: [CHECK_LABEL[rule.check], rule.field, rule.value,
       rule.severity === "warning" ? "Warning" : "Error"].filter(Boolean).join(" · ") }),
-    edit);
+    el("div", { class: "action-row" }, edit,
+      rule.enabled === false ? switchOnButton("rules", rule, rule.name || "this rule") : null,
+      deleteButton("rule", rule, rule.name || "this rule", "Delete rule")));
   const meta = [ruleScopeName(rule), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
-  return setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
+  const row = setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
+  row.classList.toggle("off-item", rule.enabled === false);
+  return row;
 }
 
 function rulesView() {
   const rules = state.draft.rules.filter(rule => rule.status === "confirmed");
-  const visible = rules.filter(rule => matchesType(ruleScope(rule)));
+  const visible = onFirst("rules", rules.filter(rule => matchesType(ruleScope(rule))));
   return el("div", {}, el("div", { class: "setup-list-head" }, el("h3", { text: "Confirmed rules" }),
     el("div", { class: "action-row" }, rules.length ? filterBar() : null, addButton("rules"))),
     visible.length ? el("div", { class: "setup-list" }, visible.map(ruleRow))
@@ -679,7 +754,7 @@ function addButton(part) {
 function newItem(part) {
   if (part === "rules") {
     let number = 1;
-    const ids = new Set(state.draft.rules.map(rule => rule.id));
+    const ids = new Set([...state.draft.rules.map(rule => rule.id), ...(state.config.retired_ids || [])]);
     while (ids.has(`M${String(number).padStart(3, "0")}`)) number++;
     return { id: `M${String(number).padStart(3, "0")}`, type_id: state.typeFilter || "ALL", name: "", check: "visual",
       field: null, value: "", severity: "error", description: "", hint: "", source: "", status: "proposed", enabled: true };
@@ -693,13 +768,14 @@ function assignDefinitionId(item, part, existing) {
   const name = field ? item.label : item.name;
   const base = name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || (field ? "field" : "type");
   const prefix = field ? base : base.toUpperCase();
-  const taken = new Set(existing.map(i => field ? i.name : i.id));
+  const retired = new Set(state.config.retired_ids || []);
+  const taken = new Set([...existing.map(i => field ? i.name : i.id), ...(field ? [] : retired)]);
   let technical = prefix;
   let suffix = 1;
   while (taken.has(technical)) technical = `${prefix}_${++suffix}`;
   if (field) {
     let n = existing.length + 1;
-    while (existing.some(i => i.id === `F${n}`)) n++;
+    while (existing.some(i => i.id === `F${n}`) || retired.has(`F${n}`)) n++;
     item.id = `F${n}`;
     item.name = technical;
   } else item.id = technical;
@@ -789,9 +865,9 @@ function openAddDialog(part, trigger) {
 }
 
 function typesView() {
-  const types = [...state.draft.invoice_types].sort((a, b) => compareLabels(a.name, b.name));
-  const cards = types.map((t) => el("div", { class: "card" },
-    el("div", { class: "head" }, el("b", { text: t.name }), el("span", { class: "muted small", text: t.id })),
+  const types = onFirst("invoice_types", [...state.draft.invoice_types].sort((a, b) => compareLabels(a.name, b.name)));
+  const cards = types.map((t) => el("div", { class: `card${isOff("invoice_types", t) ? " off-item" : ""}` },
+    itemHead("invoice_types", "invoice_type", t, t.name || "this invoice type", el("span", { class: "muted small", text: t.id })),
     el("div", { class: "grid2" },
       el("label", {}, "Name", bind(t, "name", el("input", { value: t.name || "" }))),
       el("label", {}, "Budget line", bind(t, "budget_line", el("input", { value: t.budget_line || "" })))),
@@ -803,7 +879,7 @@ function typesView() {
 }
 
 function fieldsView() {
-  const fields = state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter);
+  const fields = onFirst("fields", state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter));
   const selects = [];
   const warning = el("p", { class: "small warning-text", role: "status" });
   const refreshExport = () => {
@@ -831,13 +907,14 @@ function fieldsView() {
       el("option", { value: "", text: "Not used in export" }),
       (state.config.export_keys || []).map(k => el("option", { value: k.key, text: k.label })));
     selects.push(exportAs);
-    return el("div", { class: "card" },
-      el("div", { class: "head" }, el("b", { text: f.label }), el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
+    return el("div", { class: `card${isOff("fields", f) ? " off-item" : ""}` },
+      itemHead("fields", "field", f, f.label || f.name || "this field", el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
       el("div", { class: "grid2" },
         el("label", {}, "Label", bind(f, "label", el("input", { value: f.label || "" }))),
         Object.assign(rememberedDetails(`field:${f.id}`, summary, kind), { className: "field-kind" }),
         el("label", {}, "Use in export as", exportAs),
-        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document")),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document"),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "enabled", el("input", { type: "checkbox", checked: f.enabled !== false })), "In use")),
       el("label", {}, "How to find it", bind(f, "hint", el("textarea", { id: `hint-${f.id}`, value: f.hint || "" }))));
   });
   refreshExport();
@@ -845,7 +922,7 @@ function fieldsView() {
     el("div", { class: "fields-toolbar" },
       el("div", { class: "fields-toolbar-controls" }, addButton("fields"), filterBar()),
       saveBar("fields")),
-    el("p", { class: "small muted", text: "The values the assistant reads from each invoice type." }),
+    el("p", { class: "small muted", text: "The values the assistant reads from each invoice type. A field that is not in use is not read, checked or exported; values already saved come back when you switch it on again." }),
     standardFieldsNote(), warning,
     el("div", { class: "cards" }, cards.length ? cards : el("p", { class: "muted", text: "No fields for this type." })));
 }
@@ -870,9 +947,14 @@ function standardFieldsNote() {
       : typeId ? null : el("p", { class: "small muted", text: "Choose an invoice type above to customize them for that type." }));
 }
 
+function tipLabel(tip) {
+  const text = String(tip.text || "").trim().replace(/\s+/g, " ");
+  return text.length > 50 ? `Tip: ${text.slice(0, 47)}…` : `Tip: ${text || tip.id}`;
+}
+
 function learningsView() {
-  const items = state.draft.learnings.map((l) => el("div", { class: "card" },
-    el("div", { class: "head" }, el("span", { class: "muted small", text: `${l.id} · from ${l.source_invoice || "manual"} · ${when(l.created)}` })),
+  const items = onFirst("learnings", state.draft.learnings).map((l) => el("div", { class: `card${isOff("learnings", l) ? " off-item" : ""}` },
+    itemHead("learnings", "tip", l, tipLabel(l), el("span", { class: "muted small", text: `${l.id} · from ${l.source_invoice || "manual"} · ${when(l.created)}` })),
     el("label", {}, "Tip", bind(l, "text", el("textarea", { value: l.text || "" }))),
     el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(l, "active", el("input", { type: "checkbox", checked: l.active !== false })), "In use")));
   const project = loadedProject;
@@ -881,7 +963,7 @@ function learningsView() {
   return el("div", {}, saveBar("learnings"),
     el("div", { class: "action-row" }, request),
     el("p", { class: "small muted", text: "Confirm invoice reviews before asking for suggestions. The assistant also uses saved project tips." }),
-    el("p", { class: "small muted", text: "Tips saved with reviews. The assistant follows the tips that are in use. Remove or switch off any that cause problems." }),
+    el("p", { class: "small muted", text: "Tips saved with reviews. The assistant follows the tips that are in use. Delete or switch off any that cause problems." }),
     el("div", { class: "cards" }, items.length ? items : el("p", { class: "muted", text: "No tips yet. Add one when you confirm a review." })));
 }
 

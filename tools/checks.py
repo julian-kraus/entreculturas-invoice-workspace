@@ -48,10 +48,7 @@ def validate(result: dict, config: dict, *, require_visual: bool = False) -> lis
             problems.append(f"Visual rule '{rule_id}' needs a reason for not_applicable.")
         problems.extend(_box_problems(f"Visual rule '{rule_id}'", verdict))
     if require_visual:
-        from rules import rule_applies
-        applicable = [r for r in config["rules"] if r.get("status") == "confirmed"
-                      and r.get("enabled", True) and r.get("check") == "visual"
-                      and rule_applies(r, result.get("type_id"))]
+        applicable = [r for r in applicable_rules(result, config) if r.get("check") == "visual"]
         suppliers = result.get("supplier_invoices")
         if not isinstance(suppliers, list):
             suppliers = []
@@ -225,15 +222,24 @@ def reviewed_findings(result: dict, findings: list[dict]) -> list[dict]:
     return reviewed
 
 
-def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> dict:
-    fields = final_fields(result)
-    from expenses import export_map
+def applicable_rules(result: dict, config: dict) -> list[dict]:
+    """Confirmed rules in use for the result's type. A rule on a switched-off field is not applied either."""
+    from expenses import switched_off  # expenses reads corrected values from this module
     from rules import rule_applies
+    off = switched_off(config, result.get("type_id"))
+    return [r for r in config["rules"]
+            if r.get("status") == "confirmed" and r.get("enabled", True)
+            and rule_applies(r, result.get("type_id"))
+            and not (r.get("field") and r.get("field") in off)]
+
+
+def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> dict:
+    from expenses import export_map, switched_off
+    off = switched_off(config, result.get("type_id"))
+    fields = {name: field for name, field in final_fields(result).items() if name not in off}
     project = dict(config["project"])
     project["_currency_field"] = export_map(config, result.get("type_id")).get("currency") or "currency"
-    rules = [r for r in config["rules"]
-             if r.get("status") == "confirmed" and r.get("enabled", True)
-             and rule_applies(r, result.get("type_id"))]
+    rules = applicable_rules(result, config)
     outcomes = [apply_rule(rule, result, fields, project) for rule in rules]
     from bundles import apply_supplier_rules, consistency_findings
     outcomes = apply_supplier_rules(outcomes, rules, result, project, apply_rule)
@@ -275,6 +281,7 @@ def record_for_display(stored: dict | None) -> dict | None:
 
 
 def checked_result(slug: str, result: dict, *, require_visual: bool = False) -> dict:
+    from expenses import switched_off  # expenses reads corrected values from this module
     config = load_config(slug)
     problems = validate(result, config, require_visual=require_visual)
     if problems:
@@ -292,7 +299,8 @@ def checked_result(slug: str, result: dict, *, require_visual: bool = False) -> 
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' cannot be read. Resolve it before checking.") from error
         if not isinstance(other, dict):
             raise WorkspaceError(f"Cannot check duplicate invoice numbers because result '{path.name}' is invalid. Resolve it before checking.")
-        number = _field_value(final_fields(other), "invoice_number")
+        hidden = switched_off(config, other.get("type_id"))
+        number = None if "invoice_number" in hidden else _field_value(final_fields(other), "invoice_number")
         if number:
             duplicates.setdefault(plain(number), []).append(path.stem)
     return result | evaluate(result, config, duplicates)

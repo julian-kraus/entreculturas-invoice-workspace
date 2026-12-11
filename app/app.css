@@ -47,6 +47,15 @@ button.ghost, .ghost-link { background: #fff; color: var(--ink); border: 1px sol
 button.ghost:not(:disabled):hover, .ghost-link:hover { background: var(--surface-2); border-color: var(--muted); }
 .ghost-link { text-decoration: none; }
 button.full { width: 100%; margin-top: 12px; }
+button.primary.danger { background: var(--fail); color: #fff; }
+button.delete-item { color: var(--fail); }
+.off-item { background: var(--surface-2); }
+.card .head .item-title { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.pill.off { background: #fff; border: 1px solid var(--muted); }
+.guideline-files li { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; padding: 2px 0; }
+.delete-dialog ul { margin: 4px 0 10px; padding-left: 20px; }
+dialog.delete-dialog label.delete-confirm { display: flex; gap: 8px; align-items: flex-start; margin: 4px 0 14px; color: var(--ink); }
+dialog.delete-dialog label.delete-confirm input { margin-top: 4px; }
 button:disabled { opacity: 0.5; cursor: default; }
 
 .help { max-width: 75ch; }

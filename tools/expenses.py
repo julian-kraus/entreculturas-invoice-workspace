@@ -45,9 +45,26 @@ def effective_fields(config: dict, type_id: str) -> list[dict]:
     return own + [{"type_id": type_id, "standard": True} | f for f in STANDARD_FIELDS if f["name"] not in names]
 
 
+def switched_off(config: dict, type_id: str | None) -> set[str]:
+    """Names of the type's fields that staff switched off. Their saved values stay in the results."""
+    return {f.get("name") for f in config["fields"] if f.get("type_id") == type_id and f.get("enabled") is False}
+
+
+def active_fields(config: dict, type_id: str) -> list[dict]:
+    """The fields to read, show, check and export for a type: effective fields that are switched on."""
+    off = switched_off(config, type_id)
+    return [f for f in effective_fields(config, type_id) if f.get("name") not in off]
+
+
+def visible_fields(result: dict, config: dict) -> dict[str, dict]:
+    """The reviewed values without the fields that are switched off."""
+    off = switched_off(config, result.get("type_id"))
+    return {name: field for name, field in final_fields(result).items() if name not in off}
+
+
 def export_map(config: dict, type_id: str) -> dict[str, str]:
     """{export_key: field name} for one invoice type."""
-    fields = effective_fields(config, type_id)
+    fields = active_fields(config, type_id)
     mapping: dict[str, str] = {}
     for field in fields:
         key = field.get("export_key")
@@ -62,10 +79,27 @@ def export_map(config: dict, type_id: str) -> dict[str, str]:
     return mapping
 
 
+AMOUNT_KEYS = ("total_local", "currency")
+
+
+def feeds_amounts(field: dict, fields: list[dict]) -> bool:
+    """Whether the euro amounts are worked out from this field: it fills the total or currency export column."""
+    on = [dict(f, enabled=True) if f is field else f for f in fields]
+    mapping = export_map({"fields": on}, field.get("type_id"))
+    return any(mapping.get(key) == field.get("name") for key in AMOUNT_KEYS)
+
+
 def validate_fields(fields: list[dict]) -> None:
-    """Refuse unknown export columns and two fields of one type used as the same column."""
+    """Refuse unknown export columns, two fields of one type used as the same column, and switching off the
+    fields the euro amounts are worked out from."""
     seen = set()
     for field in fields:
+        name = field.get("label") or field.get("name")
+        if "enabled" in field and not isinstance(field["enabled"], bool):
+            raise WorkspaceError(f"Choose whether '{name}' is in use.")
+        if field.get("enabled") is False and feeds_amounts(field, fields):
+            raise WorkspaceError(f"'{name}' is used for the amounts in euros, so it can't be switched off. "
+                                 "Set \"Use in export as\" to \"Not used in export\" first if it isn't needed.")
         key = field.get("export_key")
         if key in (None, ""):
             continue

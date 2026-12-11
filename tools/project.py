@@ -27,7 +27,7 @@ from common import (
     WorkspaceError, describe_changes, current_project, existing_project, invoice_files, list_projects, load_config,
     load_json, log, now_iso, print_json, project_dir, result_path, save_json, set_current_project, slugify, storage_slug,
 )
-from expenses import effective_fields, normalize_project
+from expenses import active_fields, normalize_project, switched_off, validate_fields
 from export import default_layout, load_layouts, validate_layouts
 from review_lock import review_lock
 from rules import set_rule_status
@@ -62,13 +62,15 @@ def show(slug: str, type_id: str | None = None, include_all_rules: bool = False)
     fields_by_type = {type_id: [{
         "name": field["name"], "label": field.get("label", field["name"]), "kind": field.get("kind", "text"),
         "required": field.get("required", False), "hint": field.get("hint", ""),
-    } for field in effective_fields(config, type_id)] for type_id in type_ids}
+    } for field in active_fields(config, type_id)] for type_id in type_ids}
     from rules import rule_applies
     rules = [
         {k: r.get(k) for k in ("id", "type_id", "type_ids", "document_scope", "currency", "name", "check", "field", "value", "severity", "description", "hint")}
         for r in config["rules"]
         if r.get("status") == "confirmed" and r.get("enabled", True)
-        and (type_id is None or rule_applies(r, type_id))
+        and any(rule_applies(r, invoice_type["id"]) and
+                (not r.get("field") or r["field"] not in switched_off(config, invoice_type["id"]))
+                for invoice_type in types)
     ]
     learnings = [l for l in config["learnings"] if l.get("active", True)]
     output = {
@@ -217,6 +219,7 @@ def import_setup(name: str, setup: dict, notes: str | None = None) -> str:
         if any(not isinstance(i, str) or not i for i in ids) or len(set(ids)) != len(ids):
             raise WorkspaceError(f"Every entry in '{key}' needs its own id.")
         config[key] = rows
+    validate_fields(config["fields"])
     try:
         config["exports"] = validate_layouts(setup["exports"]) if "exports" in setup else [default_layout()]
     except (WorkspaceError, json.JSONDecodeError, OSError) as error:

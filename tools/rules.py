@@ -34,7 +34,10 @@ from pathlib import Path
 
 from review_lock import review_lock
 from values import parse_amount
-from common import describe_changes, WorkspaceError, current_project, load_config, load_json, log, now_iso, print_json, project_dir, save_json
+from common import (
+    WorkspaceError, describe_changes, current_project, load_config, load_json, log, now_iso, print_json,
+    project_dir, retired_ids, save_json,
+)
 
 CHECKS = {"visual", "required", "regex", "range", "enum", "date_in_period"}
 
@@ -150,7 +153,7 @@ def _propose(slug: str, drafts: list[dict], *, skipped: list[dict] | None = None
     config = load_config(slug)
     path = project_dir(slug) / "rules.json"
     rules = load_json(path, [])
-    taken = {r["id"] for r in rules}
+    taken = {r["id"] for r in rules} | retired_ids(slug)
     added, problems = [], []
     for index, draft in enumerate(drafts, start=1):
         label = f"Rule {index} ({draft.get('name', 'no name')})"

@@ -20,11 +20,12 @@ import re
 import tempfile
 import webbrowser
 from copy import deepcopy
+from contextlib import ExitStack
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from urllib.error import URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import urlopen
@@ -33,17 +34,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import results as result_store  # noqa: E402
+import deletion  # noqa: E402
 import detect_rules  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
-    load_config, load_json, log, now_iso, project_dir, read_history, result_path, save_json,
+    load_config, load_json, log, now_iso, project_dir, read_history, result_path, retired_ids, retired_invoice_ids, save_json,
     set_current_project, slugify, storage_slug, work_dir,
 )
 from export import (  # noqa: E402
     available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
     read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
 )
-from expenses import DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, validate_fields  # noqa: E402
+from expenses import (  # noqa: E402
+    DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
+)
 from marks import marks_for  # noqa: E402
 from pages import render  # noqa: E402
 from project import create, export_setup, import_setup, project_summary  # noqa: E402
@@ -64,7 +68,7 @@ CONFIG_PARTS = {
     "rules": ("rules.json", list),
     "learnings": ("learnings.json", list),
 }
-SETUP_WRITE_LOCK = Lock()
+SETUP_WRITE_LOCK = RLock()
 GUIDELINE_SUFFIXES = {".pdf", ".txt", ".md"}
 
 
@@ -99,6 +103,18 @@ def invoice_list(slug: str) -> list[dict]:
             "reviewed": review.get("status") == "confirmed",
         })
     return items
+
+
+def hidden_fields(slug: str, result: dict) -> set[str]:
+    return switched_off(load_config(slug), result.get("type_id"))
+
+
+def visible_marks(slug: str, result: dict) -> list[dict]:
+    hidden = hidden_fields(slug, result)
+    published = result.get("published_marks")
+    if not isinstance(published, list):
+        return marks_for(result, hidden)
+    return [mark for mark in published if "rule_id" in mark or mark.get("label") not in hidden]
 
 
 def page_images(slug: str, invoice_id: str, result: dict | None = None) -> tuple[list[str], str | None]:
@@ -197,7 +213,7 @@ def save_upload(folder: Path, body: dict, allowed: set[str], slug: str | None = 
     if not data:
         raise WorkspaceError("The file is empty.")
     folder.mkdir(parents=True, exist_ok=True)
-    taken = set(invoice_files(slug)) if slug else set()
+    taken = (set(invoice_files(slug)) | retired_invoice_ids(slug)) if slug else set()
     if slug:
         records = project_dir(slug) / "results"
         taken.update(p.stem for p in records.glob("*.json"))
@@ -300,7 +316,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def guard(self, action):
         try:
-            action()
+            path = urlparse(self.path).path
+            if (self.command == "GET" and path != "/api/rule-detection/status"
+                    and (path.startswith("/api/") or path.startswith("/files/"))):
+                values = parse_qs(urlparse(self.path).query).get("project")
+                if path == "/api/state":
+                    slugs = sorted(project["slug"] for project in list_projects())
+                else:
+                    try:
+                        slugs = [existing_project(values[0]) if values and len(values) == 1 else selected_project()]
+                    except WorkspaceError:
+                        slugs = []
+                # Keep readers from observing a partially applied deletion. Setup writers
+                # take these locks in the same order.
+                with SETUP_WRITE_LOCK, ExitStack() as locks:
+                    for slug in slugs:
+                        locks.enter_context(review_lock(slug))
+                    action()
+            else:
+                action()
         except WorkspaceError as error:
             self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
         except Exception as error:  # report unexpected failures to the page instead of hanging
@@ -352,15 +386,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path in ("/api/rule-detection/status", "/api/export/feedback"))
+        slug = self.scoped_project(required=path.startswith(invoice_export)
+                                   or path in ("/api/rule-detection/status", "/api/delete/impact", "/api/export/feedback"))
         if path == "/api/rule-detection/status":
             return self.send_json(detect_rules.status(slug))
+        if path == "/api/delete/impact":
+            kind, item_id = (query.get(key) or [None] for key in ("kind", "id"))
+            if len(kind) != 1 or len(item_id) != 1:
+                raise WorkspaceError("Choose one item to delete.")
+            with SETUP_WRITE_LOCK:
+                return self.send_json(deletion.impact(slug, kind[0], item_id[0]))
         if path == "/api/config":
             with SETUP_WRITE_LOCK:
                 config = load_config(slug)
                 if "inbox" in query:
                     config["pending_changes"] = pending_proposals(slug)
-            config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*") if p.is_file())
+            config["guidelines"] = sorted(p.name for p in (project_dir(slug) / "guidelines").glob("*")
+                                          if p.is_file() and not p.name.startswith("."))
+            config["retired_ids"] = sorted(retired_ids(slug))
             config["export_keys"] = [{"key": key, "label": label} for key, label in EXPORT_KEYS.items()]
             config["standard_fields"] = STANDARD_FIELDS
             config["default_export_keys"] = DEFAULT_EXPORT_KEYS
@@ -373,14 +416,14 @@ class Handler(BaseHTTPRequestHandler):
             result = detail["result"]
             candidate = detail.get("candidate")
             if candidate:
-                candidate["marks"] = marks_for(candidate["result"])
+                candidate["marks"] = visible_marks(slug, candidate["result"])
                 candidate["pages"], candidate["pages_error"] = page_images(slug, invoice_id, candidate["result"])
             pdf = detail.get("marked_pdf")
             url = file_url(pdf, slug, download=True) if pdf else None
             pages, pages_error = page_images(slug, invoice_id, result)
             return self.send_json({**detail, "marked_pdf": url, "marked_pdf_url": url,
                                    "pages": pages, "pages_error": pages_error,
-                                   "marks": marks_for(result) if result else []})
+                                   "marks": visible_marks(slug, result) if result else []})
         if path == "/api/proposals":
             rules = [r for r in load_config(slug)["rules"] if r.get("status") == "proposed"]
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
@@ -477,6 +520,11 @@ class Handler(BaseHTTPRequestHandler):
             set_current_project(slug)
             return self.send_json({"current": slug})
         slug = self.scoped_project(required=True)
+        if path == "/api/delete":
+            with SETUP_WRITE_LOCK:
+                return self.send_json(deletion.delete(slug, body.get("kind"), body.get("id"),
+                                                      expected=body.get("expected"), confirmed=body.get("confirmed"),
+                                                      who=body.get("by") or "staff"))
         if path == "/api/inbox/decide":
             with SETUP_WRITE_LOCK, review_lock(slug):
                 decisions = decide_inbox(slug, body)
@@ -501,8 +549,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"report": report, "url": file_url(report, slug, download=True)})
         if path == "/api/invoices/upload":
             folder = project_dir(slug) / "invoices"
-            upload = save_upload(folder, body, INVOICE_SUFFIXES, slug)
-            log(slug, "staff", "invoice added", upload)
+            with review_lock(slug):
+                upload = save_upload(folder, body, INVOICE_SUFFIXES, slug)
+                log(slug, "staff", "invoice added", upload)
             return self.send_json(upload)
         if path == "/api/guidelines/upload":
             with review_lock(slug):
@@ -559,6 +608,11 @@ class Handler(BaseHTTPRequestHandler):
             before = load_json(file, [] if kind is list else {})
             if "expected" in body and before != body["expected"]:
                 raise WorkspaceError("Someone changed this setup. Reopen Project setup to review the latest version.")
+            old_ids = {i.get("id") for i in before if isinstance(i, dict)} if kind is list else set()
+            if kind is list and old_ids - set(ids):
+                raise WorkspaceError("Saving can't remove items. Use Delete on the item instead.")
+            if kind is list and (set(ids) - old_ids) & retired_ids(slug):
+                raise WorkspaceError("A deleted item used the same name before. Reload the page and add it again.")
             if part == "rules":
                 previous = {item["id"]: item for item in before}
                 for item in value:

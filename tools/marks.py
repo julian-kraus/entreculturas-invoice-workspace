@@ -14,7 +14,8 @@ from PIL import Image, ImageDraw
 
 import common
 from checks import final_fields
-from common import WorkspaceError, current_project, load_json, print_json, project_dir, rel, result_path, work_dir
+from common import WorkspaceError, current_project, load_config, load_json, print_json, project_dir, rel, result_path, work_dir
+from expenses import switched_off
 from grid import font, to_pixels
 from pages import render
 
@@ -22,8 +23,10 @@ COLORS = {"passed": (30, 125, 80), "failed": (190, 50, 40), "unclear": (200, 130
           "not_applicable": (82, 98, 109), "field": (40, 80, 170)}
 
 
-def marks_for(result: dict) -> list[dict]:
-    """One numbered mark per finding with evidence, then per located field without a finding."""
+def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
+    """One numbered mark per finding with evidence, then per located field without a finding.
+
+    `hidden` names switched-off fields, which get no mark."""
     items, used = [], set()
     for outcome in result.get("rule_results", []):
         evidence = outcome.get("evidence")
@@ -56,7 +59,7 @@ def marks_for(result: dict) -> list[dict]:
                 used.add((field["page"], tuple(field["box"])))
     for number, item in enumerate(items, start=1):
         item["number"] = number
-    return items
+    return [item for item in items if "rule_id" in item or item["label"] not in hidden]
 
 
 def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
@@ -114,6 +117,13 @@ def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
 
 def draw(slug: str, invoice_id: str, *, result: dict | None = None,
          out_dir: Path | None = None, save_pages: bool = True) -> dict:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _draw(slug, invoice_id, result=result, out_dir=out_dir, save_pages=save_pages)
+
+
+def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
+          out_dir: Path | None = None, save_pages: bool = True) -> dict:
     if result is None:
         result = load_json(result_path(slug, invoice_id))
     if not result:
@@ -123,7 +133,7 @@ def draw(slug: str, invoice_id: str, *, result: dict | None = None,
     if out_dir is None:
         out_dir = work_dir(slug, invoice_id) / "redrawn"
     out_dir.mkdir(parents=True, exist_ok=True)
-    items = marks_for(result)
+    items = marks_for(result, switched_off(load_config(slug), result.get("type_id")))
     if any(item["page"] < 1 or item["page"] > len(page_files) for item in items):
         raise WorkspaceError("An evidence box points to a page outside this document. Check its page number.")
     marked_pages, outputs = [], []
