@@ -16,10 +16,12 @@ changed since impact() was shown (`expected`) and, for bigger deletions, that th
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import shutil
+import tempfile
 from pathlib import Path
 
-import detect_rules
 from checks import DUPLICATE_RULE
 from common import (
     WorkspaceError, ambiguous_invoice_ids, check_id, invoice_display_name, invoice_files, load_json, log, now_iso,
@@ -171,7 +173,7 @@ def _impact_invoice(slug: str, item_id: str) -> dict:
     if (result_file.parent / "marked" / item_id).exists():
         impact["also_deleted"].append("The marked PDF.")
     impact["kept"] = ["The deletion entry in History keeps only the file name and status. Earlier History entries stay as they are.",
-                      "Reports and tables you already downloaded don't change."]
+                      "Reports and tables you already downloaded don't change. Copies generated in this project's results folder also remain and may contain this invoice."]
     flagged = _count(slug, lambda stored: stored.get("invoice") != item_id and any(
         finding.get("rule_id") == DUPLICATE_RULE and item_id in str(finding.get("message", ""))
         for finding in stored.get("rule_results") or []))
@@ -189,7 +191,7 @@ def _delete_invoice(slug: str, item_id: str, who: str) -> dict:
     stored = stored or {}
     review = stored.get("review") or {}
     name = invoice_display_name(slug, item_id, source=source)
-    before = {"file": name, "type_id": stored.get("type_id"), "status": stored.get("status", "not checked"),
+    before = {"id": item_id, "file": name, "type_id": stored.get("type_id"), "status": stored.get("status", "not checked"),
               "review_status": review.get("status"), "checked_at": stored.get("checked_at")}
     base = project_dir(slug).resolve()
     for path in [source, *_invoice_traces(slug, item_id)]:
@@ -219,7 +221,10 @@ def _guideline(slug: str, item_id: str) -> Path:
 def _impact_guideline(slug: str, item_id: str) -> dict:
     path = _guideline(slug, item_id)
     impact = _base("guideline", item_id, item_id, {"file": item_id, "digest": _file_digest(path)})
-    if detect_rules.status(slug).get("status") == "running":
+    # Read the persisted state while holding the project lock. Calling status()
+    # here would invert the detector's guard/project lock ordering.
+    state = load_json(project_dir(slug) / "work" / "rule-detection.json", {}) or {}
+    if state.get("status") == "running":
         impact["blocked"].append("Rules are being looked for in the guidelines right now. Try again when that has finished.")
     impact["also_deleted"].append("The guideline file.")
     citing = [rule.get("name") or rule["id"] for rule in _items(slug, "rule")
@@ -239,7 +244,8 @@ def _delete_guideline(slug: str, item_id: str, who: str) -> dict:
 
 def _impact_rule(slug: str, item_id: str) -> dict:
     rule = _find(slug, "rule", item_id)
-    impact = _base("rule", item_id, rule.get("name") or item_id, rule)
+    impact = _base("rule", item_id, rule.get("name") or item_id,
+                   {"item": rule, "proposals": _pending_for(slug, {("rule", item_id)})})
     impact["also_deleted"] += _inbox_sentence(slug, {("rule", item_id)})
     decided = _count(slug, lambda stored: (
         item_id in ((stored.get("review") or {}).get("rules") or {})
@@ -279,7 +285,8 @@ def _impact_field(slug: str, item_id: str) -> dict:
     field = _find(slug, "field", item_id)
     rejected = [r for r in _rules_on_field(slug, field, ("rejected",)) if r.get("type_id") == field.get("type_id")]
     impact = _base("field", item_id, field.get("label") or field.get("name") or item_id,
-                   {"item": field, "rules": rejected})
+                   {"item": field, "rules": rejected,
+                    "proposals": _pending_for(slug, {("field", item_id)} | {("rule", r["id"]) for r in rejected})})
     for rule in _rules_on_field(slug, field, LIVE_RULES):
         impact["blocked"].append(f"The rule '{rule.get('name') or rule['id']}' checks this field. "
                                  "Change or delete that rule first.")
@@ -334,7 +341,7 @@ def _type_targets(type_id: str, parts: dict) -> set[tuple[str, str]]:
 def _impact_invoice_type(slug: str, item_id: str) -> dict:
     invoice_type = _find(slug, "invoice_type", item_id)
     parts = _type_parts(slug, item_id)
-    impact = _base("invoice_type", item_id, invoice_type.get("name") or item_id, {"item": invoice_type} | parts)
+    impact = _base("invoice_type", item_id, invoice_type.get("name") or item_id, {"item": invoice_type, "proposals": _pending_for(slug, _type_targets(item_id, parts))} | parts)
     used = _count(slug, lambda stored: stored.get("type_id") == item_id)
     if used:
         impact["blocked"].append(f"{_plural(used, 'checked invoice is', 'checked invoices are')} of this type.")
@@ -397,7 +404,22 @@ DELETE = {"invoice": _delete_invoice, "guideline": _delete_guideline, "rule": _d
 def impact(slug: str, kind: str, item_id: str) -> dict:
     """What deleting this item would remove, keep or be blocked by. Changes nothing."""
     _check_request(kind, item_id)
-    return IMPACT[kind](slug, item_id)
+    value = IMPACT[kind](slug, item_id)
+    # Decisions shown in the confirmation can depend on other reviews or rules.
+    # Record their revisions as well as the visible impact to reject stale consent.
+    files = []
+    if kind in ("invoice", "rule", "invoice_type", "field"):
+        files = sorted((project_dir(slug) / "results").glob("*.json"))
+    if kind == "guideline":
+        files = [project_dir(slug) / "rules.json"]
+    value["expected"] = {
+        "item": value["expected"],
+        "dependencies": {path.name: _file_digest(path) for path in files},
+        "also_deleted": value["also_deleted"],
+        "kept": value["kept"],
+        "needs_checkbox": value["needs_checkbox"],
+    }
+    return value
 
 
 def _allowed(slug: str, kind: str, item_id: str, expected, confirmed) -> dict:
@@ -411,11 +433,120 @@ def _allowed(slug: str, kind: str, item_id: str, expected, confirmed) -> dict:
     return current
 
 
+def _journal_paths(slug: str, kind: str, item_id: str) -> list[Path]:
+    base = project_dir(slug)
+    paths = [base / name for name in ("invoice_types.json", "fields.json", "rules.json",
+                                      "learnings.json", "proposals.json")]
+    if kind == "invoice":
+        source, _ = _invoice(slug, item_id)
+        paths += [source, *_invoice_traces(slug, item_id)]
+    elif kind == "guideline":
+        paths.append(_guideline(slug, item_id))
+    return paths
+
+
+def _remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+
+
+def _recover_journal(base: Path, journal: Path) -> None:
+    manifest = load_json(journal / "manifest.json")
+    if manifest is None:
+        # A writer died while making the backup. No changes were made yet.
+        shutil.rmtree(journal)
+        return
+    if manifest.get("committed"):
+        history = base / "history.jsonl"
+        transaction = manifest["transaction"]
+        recorded = False
+        for line in history.read_text(encoding="utf-8").splitlines() if history.exists() else []:
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and (entry.get("detail") or {}).get("deletion_transaction") == transaction:
+                recorded = True
+                break
+        if not recorded:
+            log(manifest["slug"], manifest["who"], manifest["action"],
+                manifest["detail"] | {"deletion_transaction": transaction})
+        shutil.rmtree(journal)
+        return
+    for entry in manifest["paths"]:
+        path = base / entry["path"]
+        if not path.resolve().is_relative_to(base.resolve()):
+            raise WorkspaceError("The deletion recovery record is invalid. Ask for help.")
+        backup = journal / entry["backup"]
+        if entry["kind"] == "directory":
+            _remove(path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(backup, path)
+        elif entry["kind"] == "file":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".recovery-")
+            os.close(fd)
+            try:
+                shutil.copy2(backup, temp)
+                os.replace(temp, path)
+            finally:
+                Path(temp).unlink(missing_ok=True)
+        else:
+            _remove(path)
+    shutil.rmtree(journal)
+
+
+def recover_pending_deletions(slug: str) -> None:
+    """Restore an interrupted deletion. Caller must hold the project review lock."""
+    base = project_dir(slug)
+    root = base / "work" / "deletion-journal"
+    for journal in sorted(root.iterdir()) if root.exists() else []:
+        if journal.is_dir():
+            _recover_journal(base, journal)
+
+
+def _backup_deletion(slug: str, kind: str, item_id: str) -> Path:
+    base = project_dir(slug)
+    root = base / "work" / "deletion-journal"
+    root.mkdir(parents=True, exist_ok=True)
+    journal = Path(tempfile.mkdtemp(prefix="delete-", dir=root))
+    entries = []
+    try:
+        for index, path in enumerate(_journal_paths(slug, kind, item_id)):
+            relative = path.relative_to(base)
+            if not path.resolve().is_relative_to(base.resolve()):
+                raise WorkspaceError("This item can't be deleted here.")
+            backup = journal / str(index)
+            entry_kind = "missing"
+            if path.is_dir():
+                shutil.copytree(path, backup)
+                entry_kind = "directory"
+            elif path.exists():
+                shutil.copy2(path, backup)
+                entry_kind = "file"
+            entries.append({"path": relative.as_posix(), "backup": str(index), "kind": entry_kind})
+        save_json(journal / "manifest.json", {"paths": entries, "committed": False})
+    except BaseException:
+        shutil.rmtree(journal, ignore_errors=True)
+        raise
+    return journal
+
+
 def delete(slug: str, kind: str, item_id: str, *, expected, confirmed=False, who: str = "staff") -> dict:
     """Delete the item if nothing changed since impact() and nothing needs it. Logs one history entry."""
-    _allowed(slug, kind, item_id, expected, confirmed)
     with review_lock(slug):
         current = _allowed(slug, kind, item_id, expected, confirmed)
-        detail = DELETE[kind](slug, item_id, who)
-        log(slug, who, ACTIONS[kind], detail)
+        journal = _backup_deletion(slug, kind, item_id)
+        try:
+            detail = DELETE[kind](slug, item_id, who)
+            manifest = load_json(journal / "manifest.json")
+            manifest.update({"committed": True, "slug": slug, "who": who, "action": ACTIONS[kind],
+                             "detail": detail, "transaction": journal.name})
+            save_json(journal / "manifest.json", manifest)
+        except BaseException:
+            _recover_journal(project_dir(slug), journal)
+            raise
+        _recover_journal(project_dir(slug), journal)
     return {"deleted": kind, "id": item_id, "name": current["name"]}

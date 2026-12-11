@@ -39,14 +39,12 @@ def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
                           "kind": outcome["outcome"]})
             used.add((evidence["page"], tuple(evidence["box"])))
     for name, field in final_fields(result).items():
-        if name in hidden:
-            continue
         if field.get("box") and (field.get("page"), tuple(field["box"])) not in used:
             items.append({"label": name, "page": field["page"], "box": field["box"],
                           "kind": "unclear" if field.get("status") == "uncertain" else "field"})
     for number, item in enumerate(items, start=1):
         item["number"] = number
-    return items
+    return [item for item in items if "rule_id" in item or item["label"] not in hidden]
 
 
 def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
@@ -104,6 +102,13 @@ def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
 
 def draw(slug: str, invoice_id: str, *, result: dict | None = None,
          out_dir: Path | None = None, save_pages: bool = True) -> dict:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _draw(slug, invoice_id, result=result, out_dir=out_dir, save_pages=save_pages)
+
+
+def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
+          out_dir: Path | None = None, save_pages: bool = True) -> dict:
     if result is None:
         result = load_json(result_path(slug, invoice_id))
     if not result:

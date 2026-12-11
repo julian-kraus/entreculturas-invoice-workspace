@@ -213,7 +213,8 @@ def publish(slug: str, invoice_id: str, result: dict, previous: dict,
     result["revision"] = version
     result["marked_file"] = (out / f"{invoice_id}-marked.pdf").relative_to(path.parent).as_posix()
     try:
-        draw(slug, invoice_id, result=result, out_dir=out, save_pages=False)
+        rendered = draw(slug, invoice_id, result=result, out_dir=out, save_pages=False)
+        result["published_marks"] = rendered["marks"]
         if stage:
             pending = {"revision": version, "origin": origin, "result": result}
             saved = previous | {"pending_recheck": pending}

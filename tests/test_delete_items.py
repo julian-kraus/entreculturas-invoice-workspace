@@ -402,14 +402,12 @@ def test_deleted_invoice_leaves_list_report_and_export(demo, api):
     assert (shown["invoice_count"], shown["row_count"]) == (1, 1)
 
 
-def test_reuploading_a_deleted_invoice_gets_the_same_id(demo, api):
+def test_reuploading_a_deleted_invoice_gets_a_new_id(demo, api):
     check()
     remove("invoice", "receipt-a")
-    assert upload("receipt-a.png", api) == "receipt-a"
+    assert upload("receipt-a.png", api) == "receipt-a-2"
     row, = api(f"/api/invoices?project={demo}")
-    assert (row["id"], row["file"], row["has_result"]) == ("receipt-a", "receipt-a.png", False)
-    check()
-    assert results.detail_state(demo, "receipt-a")["result"]["status"]
+    assert (row["id"], row["file"], row["has_result"]) == ("receipt-a-2", "receipt-a.png", False)
 
 
 def test_stale_invoice_impact_is_refused(demo, workspace):
@@ -444,7 +442,7 @@ def test_deleted_guideline_keeps_rules_that_cite_it(demo, api):
 
 def test_guideline_cannot_be_deleted_while_rule_detection_runs(demo, api, workspace, monkeypatch):
     api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
-    monkeypatch.setattr(detect_rules, "status", lambda slug: {"status": "running"})
+    common.save_json(common.project_dir(demo) / "work" / "rule-detection.json", {"status": "running"})
     impact = deletion.impact(demo, "guideline", "guia-ejemplo.txt")
     assert impact["blocked"]
     before = snapshot(workspace)
@@ -1095,3 +1093,197 @@ def test_dialog_names_a_staff_draft_on_a_confirmed_invoice(demo):
     review("draft", fields={"reference": "REF-8"})
     impact = deletion.impact(demo, "invoice", "receipt-a")
     assert any("draft" in text for text in impact["also_deleted"])
+
+
+def test_interrupted_type_deletion_recovers_before_read(demo, api):
+    base = common.project_dir(demo)
+    original_types = (base / "invoice_types.json").read_bytes()
+    original_fields = (base / "fields.json").read_bytes()
+    journal = deletion._backup_deletion(demo, "invoice_type", "VACIO")
+    common.save_json(base / "invoice_types.json", [
+        item for item in common.load_json(base / "invoice_types.json") if item["id"] != "VACIO"
+    ])
+    config = api("/api/config?project=demo")
+    assert any(item["id"] == "VACIO" for item in config["invoice_types"])
+    assert (base / "invoice_types.json").read_bytes() == original_types
+    assert (base / "fields.json").read_bytes() == original_fields
+    assert not journal.exists()
+
+
+def test_deletion_rolls_back_after_partial_failure(demo, monkeypatch):
+    base = common.project_dir(demo)
+    before = {name: (base / name).read_bytes() for name in ("invoice_types.json", "fields.json", "rules.json")}
+    module = importlib.import_module("deletion")
+    original = module.save_json
+    def fail(path, data):
+        if path.name == "fields.json":
+            raise OSError("simulated disk error")
+        original(path, data)
+    monkeypatch.setattr(module, "save_json", fail)
+    impact = deletion.impact(demo, "invoice_type", "OTRO")
+    with pytest.raises(OSError):
+        deletion.delete(demo, "invoice_type", "OTRO", expected=impact["expected"], confirmed=True)
+    assert all((base / name).read_bytes() == content for name, content in before.items())
+
+
+def test_rule_deletion_rejects_new_dependent_proposal(demo):
+    impact = deletion.impact(demo, "rule", "R_STAMP")
+    common.save_json(common.project_dir(demo) / "proposals.json", [
+        {"id": "C999", "kind": "rule", "target": "R_STAMP", "status": "pending"}
+    ])
+    with pytest.raises(common.WorkspaceError, match="changed"):
+        deletion.delete(demo, "rule", "R_STAMP", expected=impact["expected"], confirmed=True)
+
+
+def test_published_marks_keep_numbers_when_hidden_or_reenabled(demo):
+    result = {"type_id": "DOC", "fields": {
+        "reference": {"value": "A", "page": 1, "box": [0.1, 0.1, 0.2, 0.2], "status": "uncertain"},
+        "supplier": {"value": "B", "page": 1, "box": [0.3, 0.3, 0.4, 0.4], "status": "found"}
+    }, "rule_results": []}
+    marks = server.marks_for(result)
+    result["published_marks"] = marks
+    assert [mark["number"] for mark in marks] == [1, 2]
+    base = common.project_dir(demo)
+    fields = common.load_json(base / "fields.json")
+    next(field for field in fields if field["name"] == "reference")["enabled"] = False
+    common.save_json(base / "fields.json", fields)
+    assert [mark["number"] for mark in server.visible_marks(demo, result)] == [2]
+    result["published_marks"] = server.marks_for(result, {"reference"})
+    next(field for field in fields if field["name"] == "reference")["enabled"] = True
+    common.save_json(base / "fields.json", fields)
+    assert [mark["label"] for mark in server.visible_marks(demo, result)] == ["supplier"]
+
+
+def test_project_read_waits_for_in_progress_deletion(demo, api, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    module = importlib.import_module("deletion")
+    original = module.save_json
+    at_write, release = threading.Event(), threading.Event()
+
+    def pause(path, data):
+        original(path, data)
+        if path.name == "invoice_types.json" and not at_write.is_set():
+            at_write.set()
+            assert release.wait(3)
+
+    impact = deletion.impact(demo, "invoice_type", "OTRO")
+    monkeypatch.setattr(module, "save_json", pause)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        delete_future = pool.submit(deletion.delete, demo, "invoice_type", "OTRO",
+                                    expected=impact["expected"], confirmed=True)
+        assert at_write.wait(3)
+        read_future = pool.submit(api, "/api/config?project=demo")
+        try:
+            assert not read_future.done()
+        finally:
+            release.set()
+        delete_future.result(timeout=3)
+        config = read_future.result(timeout=3)
+    assert all(item["id"] != "OTRO" for item in config["invoice_types"])
+    assert all(item["type_id"] != "OTRO" for item in config["fields"])
+
+
+def test_committed_delete_retries_history_without_restoring_item(demo, api, monkeypatch):
+    module = importlib.import_module("deletion")
+    original = module.log
+    calls = 0
+
+    def fail_once(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("history temporarily unavailable")
+        return original(*args)
+
+    impact = deletion.impact(demo, "tip", "L002")
+    monkeypatch.setattr(module, "log", fail_once)
+    with pytest.raises(OSError):
+        deletion.delete(demo, "tip", "L002", expected=impact["expected"])
+    config = api("/api/config?project=demo")
+    assert all(item["id"] != "L002" for item in config["learnings"])
+    assert len(deletion_entries("tip deleted")) == 1
+    api("/api/config?project=demo")
+    assert len(deletion_entries("tip deleted")) == 1
+
+
+def test_interrupted_deletion_recovers_before_project_show(demo):
+    base = common.project_dir(demo)
+    original = (base / "invoice_types.json").read_bytes()
+    journal = deletion._backup_deletion(demo, "invoice_type", "VACIO")
+    common.save_json(base / "invoice_types.json", [
+        item for item in common.load_json(base / "invoice_types.json") if item["id"] != "VACIO"
+    ])
+    shown = project.show(demo)
+    assert any(item["id"] == "VACIO" for item in shown["invoice_types"])
+    assert (base / "invoice_types.json").read_bytes() == original
+    assert not journal.exists()
+
+
+def test_rule_deletion_rejects_review_changed_after_confirmation(demo):
+    check()
+    review("confirmed", rules={"R_STAMP": "passed"})
+    impact = deletion.impact(demo, "rule", "R_STAMP")
+    common.save_json(common.project_dir(demo) / "results" / "another.json", {
+        "invoice": "another", "type_id": "DOC", "review": {"status": "confirmed", "rules": {"R_STAMP": "passed"}}
+    })
+    with pytest.raises(common.WorkspaceError, match="changed"):
+        deletion.delete(demo, "rule", "R_STAMP", expected=impact["expected"], confirmed=True)
+
+
+def test_process_exit_mid_deletion_recovers_before_cli_read(demo, workspace):
+    import subprocess
+    base = common.project_dir(demo)
+    original = (base / "invoice_types.json").read_bytes()
+    impact = deletion.impact(demo, "invoice_type", "OTRO")
+    script = """
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import common, deletion
+common.ROOT = Path(sys.argv[2])
+common.PROJECTS = common.ROOT / "projects"
+original = deletion.save_json
+def crash(path, data):
+    if path.name == "fields.json":
+        os._exit(73)
+    return original(path, data)
+deletion.save_json = crash
+deletion.delete("demo", "invoice_type", "OTRO", expected=json.loads(sys.argv[3]), confirmed=True)
+"""
+    completed = subprocess.run([sys.executable, "-c", script, str(ROOT / "tools"), str(workspace),
+                                json.dumps(impact["expected"])], timeout=10)
+    assert completed.returncode == 73
+    assert (base / "invoice_types.json").read_bytes() != original
+    shown = project.show(demo)
+    assert any(item["id"] == "OTRO" for item in shown["invoice_types"])
+    assert (base / "invoice_types.json").read_bytes() == original
+
+
+def test_deletion_waits_for_render_and_leaves_no_page_cache(demo, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import pages
+
+    impact = deletion.impact(demo, "invoice", "receipt-a")
+    opened, release = threading.Event(), threading.Event()
+    original_open = pages.Image.open
+
+    def pause_after_source_read(*args, **kwargs):
+        image = original_open(*args, **kwargs)
+        opened.set()
+        assert release.wait(5)
+        return image
+
+    monkeypatch.setattr(pages.Image, "open", pause_after_source_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        render_future = pool.submit(pages.render, demo, "receipt-a")
+        assert opened.wait(5)
+        delete_future = pool.submit(deletion.delete, demo, "invoice", "receipt-a",
+                                    expected=impact["expected"])
+        try:
+            assert not delete_future.done()
+        finally:
+            release.set()
+        assert render_future.result(timeout=10)
+        delete_future.result(timeout=10)
+    assert not common.work_dir(demo, "receipt-a").exists()
+    assert not (common.project_dir(demo) / "invoices" / "receipt-a.png").exists()

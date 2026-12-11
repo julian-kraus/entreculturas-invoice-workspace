@@ -107,6 +107,12 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
 
 
 def build(slug: str, who: str = "assistant") -> str:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _build(slug, who)
+
+
+def _build(slug: str, who: str = "assistant") -> str:
     config = load_config(slug)
     type_names = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
     results_dir = project_dir(slug) / "results"
@@ -169,6 +175,12 @@ if __name__ == "__main__":
 
 
 def build_setup(slug: str, who: str = "staff") -> str:
+    from review_lock import review_lock
+    with review_lock(slug):
+        return _build_setup(slug, who)
+
+
+def _build_setup(slug: str, who: str = "staff") -> str:
     """A readable Excel copy of the project setup: invoice types, fields to extract, rules and tips."""
     config = load_config(slug)
     book = Workbook()

@@ -20,11 +20,12 @@ import re
 import tempfile
 import webbrowser
 from copy import deepcopy
+from contextlib import ExitStack
 import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import RLock
 from urllib.error import URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import urlopen
@@ -37,7 +38,7 @@ import deletion  # noqa: E402
 import detect_rules  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
-    load_config, load_json, log, now_iso, project_dir, read_history, result_path, retired_ids, save_json,
+    load_config, load_json, log, now_iso, project_dir, read_history, result_path, retired_ids, retired_invoice_ids, save_json,
     set_current_project, slugify, storage_slug, work_dir,
 )
 from export import (  # noqa: E402
@@ -67,7 +68,7 @@ CONFIG_PARTS = {
     "rules": ("rules.json", list),
     "learnings": ("learnings.json", list),
 }
-SETUP_WRITE_LOCK = Lock()
+SETUP_WRITE_LOCK = RLock()
 GUIDELINE_SUFFIXES = {".pdf", ".txt", ".md"}
 
 
@@ -106,6 +107,14 @@ def invoice_list(slug: str) -> list[dict]:
 
 def hidden_fields(slug: str, result: dict) -> set[str]:
     return switched_off(load_config(slug), result.get("type_id"))
+
+
+def visible_marks(slug: str, result: dict) -> list[dict]:
+    hidden = hidden_fields(slug, result)
+    published = result.get("published_marks")
+    if not isinstance(published, list):
+        return marks_for(result, hidden)
+    return [mark for mark in published if "rule_id" in mark or mark.get("label") not in hidden]
 
 
 def page_images(slug: str, invoice_id: str, result: dict | None = None) -> tuple[list[str], str | None]:
@@ -266,7 +275,7 @@ def save_upload(folder: Path, body: dict, allowed: set[str], slug: str | None = 
     if not data:
         raise WorkspaceError("The file is empty.")
     folder.mkdir(parents=True, exist_ok=True)
-    taken = set(invoice_files(slug)) if slug else set()
+    taken = (set(invoice_files(slug)) | retired_invoice_ids(slug)) if slug else set()
     if slug:
         records = project_dir(slug) / "results"
         taken.update(p.stem for p in records.glob("*.json"))
@@ -369,7 +378,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def guard(self, action):
         try:
-            action()
+            path = urlparse(self.path).path
+            if (self.command == "GET" and path != "/api/rule-detection/status"
+                    and (path.startswith("/api/") or path.startswith("/files/"))):
+                values = parse_qs(urlparse(self.path).query).get("project")
+                if path == "/api/state":
+                    slugs = sorted(project["slug"] for project in list_projects())
+                else:
+                    try:
+                        slugs = [existing_project(values[0]) if values and len(values) == 1 else selected_project()]
+                    except WorkspaceError:
+                        slugs = []
+                # Keep readers from observing a partially applied deletion. Setup writers
+                # take these locks in the same order.
+                with SETUP_WRITE_LOCK, ExitStack() as locks:
+                    for slug in slugs:
+                        locks.enter_context(review_lock(slug))
+                    action()
+            else:
+                action()
         except WorkspaceError as error:
             self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
         except Exception as error:  # report unexpected failures to the page instead of hanging
@@ -451,14 +478,14 @@ class Handler(BaseHTTPRequestHandler):
             result = detail["result"]
             candidate = detail.get("candidate")
             if candidate:
-                candidate["marks"] = marks_for(candidate["result"], hidden_fields(slug, candidate["result"]))
+                candidate["marks"] = visible_marks(slug, candidate["result"])
                 candidate["pages"], candidate["pages_error"] = page_images(slug, invoice_id, candidate["result"])
             pdf = detail.get("marked_pdf")
             url = file_url(pdf, slug, download=True) if pdf else None
             pages, pages_error = page_images(slug, invoice_id, result)
             return self.send_json({**detail, "marked_pdf": url, "marked_pdf_url": url,
                                    "pages": pages, "pages_error": pages_error,
-                                   "marks": marks_for(result, hidden_fields(slug, result)) if result else []})
+                                   "marks": visible_marks(slug, result) if result else []})
         if path == "/api/proposals":
             rules = [r for r in load_config(slug)["rules"] if r.get("status") == "proposed"]
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
@@ -582,8 +609,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"report": report, "url": file_url(report, slug, download=True)})
         if path == "/api/invoices/upload":
             folder = project_dir(slug) / "invoices"
-            upload = save_upload(folder, body, INVOICE_SUFFIXES, slug)
-            log(slug, "staff", "invoice added", upload)
+            with review_lock(slug):
+                upload = save_upload(folder, body, INVOICE_SUFFIXES, slug)
+                log(slug, "staff", "invoice added", upload)
             return self.send_json(upload)
         if path == "/api/guidelines/upload":
             with review_lock(slug):
