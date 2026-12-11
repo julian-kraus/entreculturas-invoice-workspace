@@ -123,6 +123,24 @@ def _correction_snapshot(invoice_id: str, result: dict, kind: str, target: str, 
     else:
         field_ids = sorted(fields)
         rule_ids = sorted(decisions.keys() | reasons.keys())
+    supplier_corrections = []
+    suppliers = result.get("supplier_invoices") or []
+    for index, values in (review.get("supplier_fields") or {}).items():
+        if not isinstance(index, str) or not index.isdecimal() or str(int(index)) != index or int(index) >= len(suppliers) or not isinstance(values, dict):
+            continue
+        original_suppliers = (result.get("ai_original") or result).get("supplier_invoices") or suppliers
+        if int(index) >= len(original_suppliers):
+            continue
+        original_fields = original_suppliers[int(index)].get("fields") or {}
+        for name, value in values.items():
+            previous = (original_fields.get(name) or {}).get("value")
+            if previous == value or (previous in (None, "") and value in (None, "")):
+                continue
+            if kind == "field" and (result.get("type_id") != item.get("type_id") or name != item.get("name")):
+                continue
+            if kind not in ("field", "invoice_type"):
+                continue
+            supplier_corrections.append({"supplier_invoice": int(index) + 1, "field": name})
     original = {entry.get("rule_id"): entry.get("outcome") for entry in
                 (result.get("ai_original") or {}).get("rule_results", []) if isinstance(entry, dict)}
     outcomes = {"passed", "failed", "unclear", "not_applicable"}
@@ -133,7 +151,10 @@ def _correction_snapshot(invoice_id: str, result: dict, kind: str, target: str, 
                                  "assistant_outcome": before if before in outcomes else None,
                                  "reviewer_outcome": after if after in outcomes else None,
                                  "reason_provided": bool(reasons.get(rule_id))})
-    return {"invoice": invoice_id, "field_corrections": field_ids, "rule_corrections": rule_corrections}
+    snapshot = {"invoice": invoice_id, "field_corrections": field_ids, "rule_corrections": rule_corrections}
+    if supplier_corrections:
+        snapshot["supplier_field_corrections"] = supplier_corrections
+    return snapshot
 
 
 def propose(slug: str, drafts: list[dict], who: str = "assistant") -> list[str]:
@@ -278,6 +299,21 @@ def review_corrections(slug: str, invoice_id: str, result: dict, config: dict | 
         items.append({"invoice": invoice_id, "type_id": result.get("type_id"), "field_id": field_id,
                       "field": label, "assistant_read": (original.get(name) or {}).get("value"),
                       "reviewer": value, "assistant_note": (original.get(name) or {}).get("note")})
+    suppliers = (result.get("ai_original") or result).get("supplier_invoices") or []
+    for index, values in (review.get("supplier_fields") or {}).items():
+        if not isinstance(index, str) or not index.isdecimal() or str(int(index)) != index or int(index) >= len(suppliers) or not isinstance(values, dict):
+            continue
+        supplier_fields = suppliers[int(index)].get("fields") or {}
+        for name, value in values.items():
+            field_id, label = labels.get((result.get("type_id"), name), (None, name))
+            reading = supplier_fields.get(name) or {}
+            previous = reading.get("value")
+            if previous == value or (previous in (None, "") and value in (None, "")):
+                continue
+            items.append({"invoice": invoice_id, "type_id": result.get("type_id"), "field_id": field_id,
+                          "field": label, "supplier_invoice": int(index) + 1,
+                          "assistant_read": reading.get("value"), "reviewer": value,
+                          "assistant_note": reading.get("note")})
     findings = {f["rule_id"]: f for f in (record_for_display(result) or {}).get("rule_results", [])}
     decisions = review.get("rules") or {}
     reasons = review.get("rule_reasons") or {}
@@ -312,6 +348,17 @@ def feedback_summary(slug: str) -> dict:
                 continue
             review_count += 1
             field_count += len(review.get("fields") or {})
+            suppliers = result.get("supplier_invoices") or []
+            for index, values in (review.get("supplier_fields") or {}).items():
+                if isinstance(index, str) and index.isdecimal() and str(int(index)) == index and int(index) < len(suppliers) and isinstance(values, dict):
+                    original_suppliers = (result.get("ai_original") or result).get("supplier_invoices") or suppliers
+                    if int(index) >= len(original_suppliers):
+                        continue
+                    original_fields = original_suppliers[int(index)].get("fields") or {}
+                    for name, value in values.items():
+                        previous = (original_fields.get(name) or {}).get("value")
+                        if previous != value and not (previous in (None, "") and value in (None, "")):
+                            field_count += 1
             rule_count += len((review.get("rules") or {}).keys() | (review.get("rule_reasons") or {}).keys())
         changes = load_json(path(slug), []) or []
         statuses = {status: sum(1 for item in changes if item.get("status") == status)

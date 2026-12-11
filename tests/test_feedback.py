@@ -38,16 +38,16 @@ TABLE_COLUMNS = {
     "invoices": ["invoice", "type_id", "checked_at", "assistant_check_status", "check_status", "review_status", "reviewed_at",
                  "fields_read", "fields_corrected", "rules_checked", "rules_overridden", "assistant_questions",
                  "assistant_summary"],
-    "field_reviews": ["invoice", "type_id", "field_id", "field", "kind", "assistant_status", "corrected",
+    "field_reviews": ["invoice", "type_id", "field_id", "supplier_invoice", "field", "kind", "assistant_status", "corrected",
                       "location_corrected",
                       "correction", "assistant_read_masked", "reviewer_entered_masked", "assistant_note"],
-    "rule_reviews": ["invoice", "type_id", "rule_id", "rule", "check_method", "assistant_outcome", "final_outcome", "overridden",
+    "rule_reviews": ["invoice", "type_id", "rule_id", "rule", "scope", "supplier_invoice", "check_method", "assistant_outcome", "final_outcome", "overridden",
                      "assistant_message", "reviewer_reason"],
     "rules": ["rule_id", "type_id", "type_ids", "rule", "status", "enabled", "proposed_by", "source"],
     "learnings": ["learning_id", "type_id", "text", "active", "created"],
     "proposals": ["proposal_id", "kind", "target", "target_name", "changed", "before", "after", "staff_edited_to",
                   "reason", "status", "proposed_by", "created", "decided_at", "evidence_count", "basis_recorded"],
-    "proposal_basis": ["proposal_id", "invoice", "item", "item_id", "item_name", "about_target", "correction",
+    "proposal_basis": ["proposal_id", "invoice", "item", "supplier_invoice", "item_id", "item_name", "about_target", "correction",
                        "assistant_read_masked", "reviewer_entered_masked", "assistant_outcome", "reviewer_outcome",
                        "assistant_note", "reviewer_reason"],
     "history": ["at", "who", "action", "invoice", "item", "before", "after"],
@@ -1050,3 +1050,83 @@ def test_feedback_preserves_pseudonymized_multi_type_scopes(ws):
     row = fb().build(slug)["tables"]["rules"][0]
     assert row["type_ids"] == [fb()._Codes(slug).identifier("type", name) for name in ("GASTO", "VIAJE")]
     assert "GASTO" not in str(row) and "VIAJE" not in str(row)
+
+
+def test_supplier_corrections_are_in_confirmed_feedback_and_proposal_basis(ws):
+    slug = make_project("supplier-feedback")
+    supplier_fields = [
+        {"fields": {"supplier": {"value": "Alice private", "status": "found"}}},
+        {"fields": {"supplier": {"value": "Bob private", "status": "found"}}},
+    ]
+    original = {"type_id": "GASTO", "fields": {}, "supplier_invoices": supplier_fields,
+                "rule_results": [], "status": "passes"}
+    result = original | {
+        "ai_original": original,
+        "review": {"status": "confirmed", "fields": {},
+                   "supplier_fields": {"0": {"supplier": "Alice revised 412"},
+                                       "1": {"supplier": "Bob revised 733"}}},
+    }
+    common.save_json(common.result_path(slug, INV1), result)
+    draft_result = original | {
+        "ai_original": original,
+        "review": {"status": "draft", "supplier_fields": {"0": {"supplier": "Draft secret 901"}}},
+    }
+    common.save_json(common.result_path(slug, INV2), draft_result)
+
+    corrections = proposals.corrections(slug)["corrections"]
+    supplier_changes = [row for row in corrections if row.get("supplier_invoice")]
+    assert [(row["supplier_invoice"], row["reviewer"]) for row in supplier_changes] == [
+        (1, "Alice revised 412"), (2, "Bob revised 733")]
+    assert proposals.feedback_summary(slug)["corrected_fields"] == 2
+
+    proposal_id = proposals.propose(slug, [{"kind": "field", "target": "F_SUP",
+                                            "changes": {"hint": "Read the supplier field carefully."},
+                                            "reason": "Supplier values were corrected.",
+                                            "evidence": [INV1]}])[0]
+    proposal = next(item for item in common.load_json(proposals.path(slug)) if item["id"] == proposal_id)
+    assert [row["supplier_invoice"] for row in proposal["basis"]["corrections"]] == [1, 2]
+    assert proposal["correction_snapshot"][0]["supplier_field_corrections"] == [
+        {"supplier_invoice": 1, "field": "supplier"}, {"supplier_invoice": 2, "field": "supplier"}]
+
+    document = fb().build(slug)
+    encoded = json.dumps(document)
+    for private in ("Alice private", "Bob private", "Alice revised 412", "Bob revised 733", "Draft secret 901"):
+        assert private not in encoded
+    rows = [row for row in document["tables"]["field_reviews"] if row["supplier_invoice"]]
+    assert [row["supplier_invoice"] for row in rows] == [1, 2]
+    basis = [row for row in document["tables"]["proposal_basis"] if row["supplier_invoice"]]
+    assert [row["supplier_invoice"] for row in basis] == [1, 2]
+    assert all(row["about_target"] for row in basis)
+
+    result["review"]["supplier_fields"]["0"]["supplier"] = None
+    common.save_json(common.result_path(slug, INV1), result)
+    cleared = [row for row in fb().build(slug)["tables"]["field_reviews"]
+               if row.get("supplier_invoice") == 1]
+    assert len(cleared) == 1 and cleared[0]["correction"] == "cleared"
+
+    result["review"]["supplier_fields"]["0"]["supplier"] = "Alice private"
+    result["review"]["supplier_fields"]["1"]["supplier"] = "Bob private"
+    common.save_json(common.result_path(slug, INV1), result)
+    assert not [row for row in proposals.corrections(slug)["corrections"] if row.get("supplier_invoice")]
+    assert proposals.feedback_summary(slug)["corrected_fields"] == 0
+    assert [row["supplier_invoice"] for row in common.load_json(proposals.path(slug))[0]["basis"]["corrections"]] == [1, 2]
+
+
+def test_supplier_rule_feedback_distinguishes_aggregate_and_each_document(ws):
+    slug = make_project("supplier-outcomes")
+    original_finding = {"rule_id": "R1", "outcome": "failed",
+                        "supplier_results": [{"outcome": "passed"}, {"outcome": "failed"}]}
+    original = {"type_id": "GASTO", "fields": {}, "rule_results": [original_finding], "status": "fails rules"}
+    result = original | {
+        "ai_original": original,
+        "review": {"status": "confirmed", "fields": {}, "rules": {}, "rule_reasons": {}},
+    }
+    common.save_json(common.result_path(slug, INV1), result)
+    document = fb().build(slug)
+    matching = [row for row in document["tables"]["rule_reviews"]
+                if row["rule_id"] == feedback_id(slug, "rule", "R1")]
+    assert [(row["scope"], row["supplier_invoice"], row["final_outcome"]) for row in matching] == [
+        ("aggregate", None, "failed"), ("supplier_invoice", 1, "passed"),
+        ("supplier_invoice", 2, "failed")]
+    assert matching[1]["assistant_outcome"] == "passed"
+    assert fb().summary(slug, document)["overridden_rules"] == 0

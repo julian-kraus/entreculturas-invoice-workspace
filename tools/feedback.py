@@ -45,7 +45,7 @@ ABOUT = {
                "Review the file before sharing it.",
     "invoices": "Check and review status and counts for each coded invoice.",
     "field_reviews": "Correction categories and value shapes for confirmed reviews.",
-    "rule_reviews": "Original and final outcomes for confirmed reviews.",
+    "rule_reviews": "Aggregate and supplier-document outcomes for confirmed reviews. Reviewer overrides apply to the aggregate.",
     "rules": "Rule identifiers, scope and status.",
     "learnings": "Tip identifiers and active status; tip text is omitted.",
     "proposals": "Proposal identifiers, target identifiers, statuses and evidence counts.",
@@ -225,13 +225,23 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
         code = codes.code(invoice_id)
         changed = [name for name, value in corrected.items()
                    if classify(None, (original.get(name) or {}).get("value"), value) != "not corrected"]
+        suppliers = (result.get("ai_original") or result).get("supplier_invoices") or []
+        supplier_corrections = review.get("supplier_fields") or {}
+        supplier_changed = 0
+        if review.get("status") == "confirmed":
+            for index, values in supplier_corrections.items():
+                if not isinstance(index, str) or not index.isdecimal() or str(int(index)) != index or int(index) >= len(suppliers) or not isinstance(values, dict):
+                    continue
+                supplier_fields = suppliers[int(index)].get("fields") or {}
+                supplier_changed += sum(classify(None, (supplier_fields.get(name) or {}).get("value"), "" if value is None else value) != "not corrected"
+                                        for name, value in values.items())
         invoices.append({
             "invoice": code, "type_id": result.get("type_id"), "checked_at": result.get("checked_at"),
             "assistant_check_status": (result.get("ai_original") or result).get("status"),
             "check_status": result.get("status"), "review_status": review.get("status"),
             "reviewed_at": review.get("at"),
             "fields_read": sum((f or {}).get("status") in ("found", "uncertain") for f in original.values()),
-            "fields_corrected": len(changed),
+            "fields_corrected": len(changed) + supplier_changed,
             "rules_checked": result.get("rules_checked", len(findings)),
             "rules_overridden": len(review.get("rules") or {}),
             "assistant_questions": len((result.get("ai_original") or result).get("questions") or []),
@@ -249,16 +259,37 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
             moved = name in ((review.get("evidence") or {}).get("fields") or {})
             field_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "field_id": field.get("id") or name,
+                "supplier_invoice": None,
                 "field": None, "kind": field.get("kind") or "text",
                 "assistant_status": read.get("status"),
                 "corrected": correction not in ("not corrected", "not read"), "location_corrected": moved,
                 "correction": correction, "assistant_read_masked": mask_value(read.get("value")),
                 "reviewer_entered_masked": mask_value(reviewer), "assistant_note": codes.text(read.get("note")),
             })
+        fields_by_name = {field.get("name"): field for field in effective_fields(config, result.get("type_id"))}
+        for index, values in supplier_corrections.items():
+            if not isinstance(index, str) or not index.isdecimal() or str(int(index)) != index or int(index) >= len(suppliers) or not isinstance(values, dict):
+                continue
+            supplier_fields = suppliers[int(index)].get("fields") or {}
+            for name, reviewer in values.items():
+                field = fields_by_name.get(name)
+                if not field:
+                    continue
+                read = supplier_fields.get(name) or {}
+                correction = classify(field.get("kind") or "text", read.get("value"), "" if reviewer is None else reviewer)
+                if correction == "not corrected":
+                    continue
+                field_rows.append({
+                    "invoice": code, "type_id": result.get("type_id"), "field_id": field.get("id") or name,
+                    "supplier_invoice": int(index) + 1, "field": None, "kind": field.get("kind") or "text",
+                    "assistant_status": read.get("status"), "corrected": True, "location_corrected": False,
+                    "correction": correction, "assistant_read_masked": mask_value(read.get("value")),
+                    "reviewer_entered_masked": mask_value(reviewer), "assistant_note": None,
+                })
         for finding in findings:
             rule_rows.append({
                 "invoice": code, "type_id": result.get("type_id"), "rule_id": finding["rule_id"],
-                "rule": None,
+                "rule": None, "scope": "aggregate", "supplier_invoice": None,
                 "check_method": "assistant judgement" if finding["rule_id"] in visual else "calculated from fields",
                 "assistant_outcome": finding.get("ai_outcome"),
                 "final_outcome": finding.get("outcome"), "overridden": bool(finding.get("overridden")),
@@ -268,6 +299,22 @@ def _invoice_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list,
                 if finding["rule_id"] in visual else None,
                 "reviewer_reason": codes.text(finding.get("review_reason") or None),
             })
+            original_findings = (result.get("ai_original") or {}).get("rule_results") or []
+            original_finding = next((item for item in original_findings
+                                     if item.get("rule_id") == finding["rule_id"]), {})
+            original_supplier = original_finding.get("supplier_results") or []
+            for index, supplier_result in enumerate(finding.get("supplier_results") or []):
+                if not isinstance(supplier_result, dict):
+                    continue
+                prior = original_supplier[index] if index < len(original_supplier) and isinstance(original_supplier[index], dict) else {}
+                rule_rows.append({
+                    "invoice": code, "type_id": result.get("type_id"), "rule_id": finding["rule_id"],
+                    "rule": None, "scope": "supplier_invoice", "supplier_invoice": index + 1,
+                    "check_method": "assistant judgement" if finding["rule_id"] in visual else "calculated from fields",
+                    "assistant_outcome": prior.get("outcome"),
+                    "final_outcome": supplier_result.get("outcome"), "overridden": False,
+                    "assistant_message": None, "reviewer_reason": None,
+                })
     return invoices, field_rows, rule_rows
 
 
@@ -294,6 +341,7 @@ def _proposal_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list
             is_field = "rule_id" not in item
             row = {"proposal_id": proposal.get("id"), "invoice": codes.code(item.get("invoice")),
                    "item": "field" if is_field else "rule",
+                   "supplier_invoice": item.get("supplier_invoice"),
                    "item_id": item.get("field_id") if is_field else item.get("rule_id"),
                    "item_name": None,
                    "about_target": (proposal.get("kind") == "invoice_type" and item.get("type_id") == proposal.get("target"))
@@ -304,7 +352,10 @@ def _proposal_tables(slug: str, config: dict, codes: _Codes) -> tuple[list, list
                    "reviewer_reason": None}
             if is_field:
                 kind = kinds.get((item.get("type_id"), item.get("field_id")), "text")
-                row |= {"correction": classify(kind, item.get("assistant_read"), item.get("reviewer")),
+                reviewer = item.get("reviewer")
+                if item.get("supplier_invoice") is not None and reviewer is None:
+                    reviewer = ""
+                row |= {"correction": classify(kind, item.get("assistant_read"), reviewer),
                         "assistant_read_masked": mask_value(item.get("assistant_read")),
                         "reviewer_entered_masked": mask_value(item.get("reviewer")),
                         "assistant_note": codes.text(item.get("assistant_note"))}
@@ -394,7 +445,7 @@ def _sanitize_tables(tables, codes):
                           "overridden", "basis_recorded", "about_target"):
                 if field in row and type(row[field]) is not bool:
                     row[field] = None
-            for field in ("fields_read", "fields_corrected", "rules_checked",
+            for field in ("supplier_invoice", "fields_read", "fields_corrected", "rules_checked",
                           "rules_overridden", "assistant_questions", "evidence_count"):
                 if field in row and (type(row[field]) is not int or row[field] < 0):
                     row[field] = None
@@ -406,6 +457,8 @@ def _sanitize_tables(tables, codes):
                                 ("learning_id", "tip")):
                 if field in row:
                     row[field] = codes.identifier(kind, row[field])
+            if "scope" in row:
+                row["scope"] = _category(row["scope"], {"aggregate", "supplier_invoice"})
             if "type_ids" in row:
                 row["type_ids"] = [codes.identifier("type", value) for value in row["type_ids"]
                                    if isinstance(value, str) and value] if isinstance(row["type_ids"], list) else []
