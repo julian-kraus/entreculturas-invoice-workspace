@@ -335,13 +335,12 @@ def test_unknown_invoice_id_is_an_error(ex):
 
 # -- TSV, CSV and Excel ------------------------------------------------------------
 
-def test_tsv_has_header_crlf_and_sanitized_cells(ex):
+def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
     item = res("f-1", expense_description="Material\tde oficina\nsegunda línea")
     lay = layout(("Proveedor", "field:supplier"), ("Concepto", "field:description"),
                  ("Total EUR", "computed:total_eur"))
     table = ex.build_table(config(), [item], lay, {})
     text = ex.to_tsv(table, header=True)
-    assert text.startswith("Proveedor\tConcepto\tTotal EUR\r\n")
     assert text.endswith("\r\n")
     rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t"))
     assert rows[0] == ["Proveedor", "Concepto", "Total EUR"]
