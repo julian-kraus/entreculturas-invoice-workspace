@@ -93,7 +93,9 @@ def canonical(number: Decimal | None) -> str | None:
 
 
 def parse_date(value) -> date | None:
-    """Read 28/08/2025, 2025-08-28, 28 août 2025 or 12 mars 2026."""
+    """Read dates such as 28/08/2025, 2025-08-28, 28 août 2025,
+    Oct. 3, 2024, 31-Dec-2024, 31DEC24 and 31-Dec-24.
+    """
     if not value:
         return None
     text = plain(value)
@@ -113,6 +115,9 @@ def parse_date(value) -> date | None:
     match = re.search(r"\b([a-z]+)\.?\s+(\d{1,2}),?\s+(\d{4})\b", text)
     if match and match.group(1) in MONTHS:
         return _safe_date(int(match.group(3)), MONTHS[match.group(1)], int(match.group(2)))
+    match = re.search(r"(?<!\d)(\d{1,2})(-?)([a-z]+)\2(\d{2})(?!\d)", text)
+    if match and match.group(3) in MONTHS:
+        return _safe_date(2000 + int(match.group(4)), MONTHS[match.group(3)], int(match.group(1)))
     return None
 
 

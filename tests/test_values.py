@@ -48,3 +48,23 @@ def test_parse_date_invalid_values(value):
     assert parse_date(value) is None
 
 
+@pytest.mark.parametrize("value,expected", [
+    ("31DEC24", "2024-12-31"),
+    ("31-Dec-24", "2024-12-31"),
+    ("3OCT24", "2024-10-03"),
+    ("01JAN25", "2025-01-01"),
+    ("31-dec-24", "2024-12-31"),
+    ("31DEC2024", "2024-12-31"),
+    ("31-Dec-2024", "2024-12-31"),
+])
+def test_parse_date_airline_formats(value, expected):
+    assert parse_date(value).isoformat() == expected
+
+
+@pytest.mark.parametrize("value", [
+    "32DEC24", "30FEB24", "31FOO24", "31-Dec-245", "31 Dec 24",
+])
+def test_parse_date_invalid_airline_formats(value):
+    assert parse_date(value) is None
+
+
