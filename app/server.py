@@ -493,7 +493,8 @@ class Handler(BaseHTTPRequestHandler):
             layout, selection = self.export_request(slug)
             table = export_table(slug, layout, selection)
             if kind in ("tsv", "tsv_rows_only"):
-                return self.send_json({"text": to_tsv(table, header=kind == "tsv")})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             if kind == "xlsx":
                 self.send_bytes(to_xlsx(table, layout["name"]),
@@ -577,7 +578,8 @@ class Handler(BaseHTTPRequestHandler):
                 table = export_table(slug, layout, body.get("selection") or {})
                 apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
             if kind in ("tsv", "tsv_rows_only"):
-                return self.send_json({"text": to_tsv(table, header=kind == "tsv")})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             data = to_xlsx(table, layout["name"]) if kind == "xlsx" else to_csv(table)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"

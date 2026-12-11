@@ -328,8 +328,13 @@ def spreadsheet_literal(value):
 def spreadsheet_row(values):
     out = io.StringIO(newline="")
     csv.writer(out, delimiter="\t", lineterminator="\r\n").writerow(
-        [spreadsheet_literal(v) if v is not None else "" for v in values])
+        [delimited_cell(v) if v is not None else "" for v in values])
     return out.getvalue()[:-2]
+
+
+def delimited_cell(value):
+    value = spreadsheet_literal(value)
+    return re.sub(r"[\t\r\n]", " ", value) if isinstance(value, str) else value
 
 
 def format_cell(value, fmt: str, locale: str = "es") -> str:
@@ -386,9 +391,9 @@ def to_csv(table: dict) -> bytes:
     """CSV for spreadsheets: ';' with Spanish numbers, ',' with English ones. Text never starts a formula."""
     out = io.StringIO()
     writer = csv.writer(out, delimiter=";" if table["locale"] == "es" else ",", lineterminator="\r\n")
-    writer.writerow([spreadsheet_literal(h) for h in table["headers"]])
+    writer.writerow([delimited_cell(h) for h in table["headers"]])
     for typed, cells in zip(table["rows"], formatted_rows(table)):
-        writer.writerow([spreadsheet_literal(value) if isinstance(value, str) else text for value, text in zip(typed, cells)])
+        writer.writerow([delimited_cell(value) if isinstance(value, str) else text for value, text in zip(typed, cells)])
     return ("﻿" + out.getvalue()).encode("utf-8")
 
 
@@ -398,7 +403,7 @@ def to_xlsx(table: dict, title: str) -> bytes:
     sheet = book.active
     sheet.title = re.sub(r"[\[\]:*?/\\]", "", title).strip()[:31] or "Export"
     for column, header in enumerate(table["headers"], start=1):
-        cell = sheet.cell(row=1, column=column, value=header)
+        cell = sheet.cell(row=1, column=column, value=spreadsheet_literal(header))
         cell.data_type, cell.font = "s", Font(bold=True)
     for number, row in enumerate(table["rows"], start=2):
         for column, (value, fmt) in enumerate(zip(row, table["formats"]), start=1):
@@ -413,9 +418,8 @@ def to_xlsx(table: dict, title: str) -> bytes:
             elif isinstance(value, int):
                 cell.value = value
             else:
-                cell.value = value if isinstance(value, str) else format_cell(value, fmt, table["locale"])
-                if spreadsheet_literal(cell.value) != cell.value or cell.data_type == "f":
-                    cell.data_type = "s"
+                cell.value = spreadsheet_literal(value if isinstance(value, str) else format_cell(value, fmt, table["locale"]))
+                cell.data_type = "s"
     for column, header in enumerate(table["headers"], start=1):
         sheet.column_dimensions[get_column_letter(column)].width = min(max(len(header) + 2, 12), 40)
     sheet.freeze_panes = "A2"

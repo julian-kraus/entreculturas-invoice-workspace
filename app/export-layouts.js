@@ -420,11 +420,18 @@ function actions(layout) {
     if (!data) { notify("The preview is still being updated. Try again in a moment.", true); return; }
     if (!data.row_count) { notify("There are no rows to copy for this selection.", true); return; }
     try {
-      const result = await api("POST", "/api/exports/download", { layout, saved_layout: savedLayout(layout),
-        selection: selectionBody(), format: key, original: data.original, rows: data.rows,
-        row_ids: data.row_ids, layout_signature: data.layout_signature });
-      if (state.exportPreview !== data) return;
-      copyText(result.text, message);
+      const project = state.current;
+      const response = await fetch(projectUrl("/api/exports/download", project), { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layout, saved_layout: savedLayout(layout),
+          selection: selectionBody(), format: key, original: data.original, rows: data.rows,
+          row_ids: data.row_ids, layout_signature: data.layout_signature }) });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || `Download failed (${response.status})`);
+      }
+      const text = await response.text();
+      if (state.exportPreview !== data || state.current !== project) return;
+      copyText(text, message);
     } catch (error) { notify(`Could not check the current invoice data. Your edits are still in this tab. ${error.message}`, true); }
   };
   const copyButton = (text, key, message, style = "ghost") => el("button", { type: "button", class: style,

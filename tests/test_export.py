@@ -347,7 +347,7 @@ def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
     assert len(rows) == 2
     supplier, description, total = rows[1]
     assert supplier == "Proveedor Ejemplo SL" and total == "2000,00"
-    assert description == "Material\tde oficina\nsegunda línea"
+    assert description == "Material de oficina segunda línea"
     rows_only = ex.to_tsv(table, header=False)
     assert rows_only.endswith("\r\n")
     assert list(csv.reader(io.StringIO(rows_only, newline=""), delimiter="\t")) == rows[1:]
@@ -387,7 +387,7 @@ def test_xlsx_keeps_numbers_dates_and_formula_like_text(ex):
     assert [c.value for c in sheet[1]] == ["Fecha", "Concepto", "Total EUR", "Factura", "Vacía", "Pago"]
     when, text, total, number, empty, missing = sheet[2]
     assert isinstance(when.value, (datetime, date)) and (when.value.year, when.value.month, when.value.day) == (2025, 3, 15)
-    assert text.value == "=SUM(A1:A2)" and text.data_type == "s"
+    assert text.value == "'=SUM(A1:A2)" and text.data_type == "s"
     assert isinstance(total.value, (int, float)) and not isinstance(total.value, bool) and total.value == 2000
     assert number.value == "F-001"
     assert empty.value in (None, "") and missing.value in (None, "")
@@ -938,7 +938,7 @@ def test_export_only_edits_match_outputs_and_reject_stale_source(ex):
     csv_text = ex.to_csv(table).decode("utf-8-sig")
     assert "'=café" in csv_text and "250,50" in csv_text
     sheet = load_workbook(io.BytesIO(ex.to_xlsx(table, "Test")), data_only=False).active
-    assert sheet.cell(2, 1).value == "=café"
+    assert sheet.cell(2, 1).value == "'=café"
     assert sheet.cell(2, 1).data_type == "s"
     assert sheet.cell(2, 2).value == 250.5
     with pytest.raises(common.WorkspaceError):
@@ -956,6 +956,29 @@ def test_export_only_edits_match_outputs_and_reject_stale_source(ex):
     assert ex.formatted_rows(reformatted_table) == original
     with pytest.raises(common.WorkspaceError, match="layout changed"):
         ex.apply_export_edits(reformatted_table, original, edited, original_ids, signature)
+
+
+@pytest.mark.parametrize("value", ["\t=1", "\n=1", "\r=1"])
+def test_spreadsheet_delimited_cells_are_single_line(ex, value):
+    table = {"headers": ["Value"], "formats": ["text"], "locale": "en", "rows": [[value]]}
+    for data, delimiter in ((ex.to_csv(table).decode("utf-8-sig"), ","),
+                            (ex.to_tsv(table), "\t"), (ex.to_tsv(table, header=False), "\t")):
+        cell = list(csv.reader(io.StringIO(data, newline=""), delimiter=delimiter))[-1][0]
+        assert cell.startswith("'")
+        assert cell[1:].replace(" ", "") == "=1"
+
+
+def test_edited_tsv_response_is_plain_text(http):
+    slug = setup_project()
+    add_invoice(slug, "f-1")
+    chosen = layout(("Supplier", "field:supplier", "text"))
+    selection = {"invoices": ["f-1"]}
+    data = ok(http(f"/api/exports/rows?project={slug}", {"layout": chosen, "selection": selection}, method="POST")).json()
+    payload = {"layout": chosen, "selection": selection, "original": data["rows"], "rows": [[" =1"]],
+               "row_ids": data["row_ids"], "layout_signature": data["layout_signature"]}
+    for kind in ("tsv", "tsv_rows_only"):
+        response = ok(http(f"/api/exports/download?project={slug}", payload | {"format": kind}, method="POST"))
+        assert list(csv.reader(io.StringIO(response.body.decode("utf-8-sig")), delimiter="\t"))[-1] == ["' =1"]
 
 
 def test_edited_download_requires_matching_layout_and_limits_cells(http):

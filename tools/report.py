@@ -166,7 +166,9 @@ def _build(slug: str, who: str = "assistant") -> str:
         for row in sheet.iter_rows():
             for cell in row:
                 if isinstance(cell.value, str):
-                    if spreadsheet_literal(cell.value) != cell.value:
+                    safe = spreadsheet_literal(cell.value)
+                    if safe != cell.value:
+                        cell.value = safe
                         cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
@@ -219,6 +221,7 @@ def _build_setup(slug: str, who: str = "staff") -> str:
         for cells in sheet.iter_rows():
             for cell in cells:
                 if isinstance(cell.value, str) and spreadsheet_literal(cell.value) != cell.value:
+                    cell.value = spreadsheet_literal(cell.value)
                     cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
