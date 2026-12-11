@@ -616,6 +616,17 @@ def test_put_layouts_saves_and_logs(http, ex):
     assert exports_file(slug).read_bytes() == raw
 
 
+def test_put_layouts_rejects_stale_changes(http, ex):
+    slug = bare_project()
+    initial = ok(http(f"/api/exports?project={slug}")).json()["layouts"]
+    first = [layout(("First", "blank"), layout_id="first")]
+    second = [layout(("Second", "blank"), layout_id="second")]
+    ok(http(f"/api/exports?project={slug}", {"value": first, "expected": initial}, method="PUT"))
+    conflict = http(f"/api/exports?project={slug}", {"value": second, "expected": initial}, method="PUT")
+    assert conflict.status == 400
+    assert ok(http(f"/api/exports?project={slug}")).json()["layouts"] == first
+
+
 def test_rows_preview_for_saved_layout_and_hand_picked_invoices(http):
     slug = setup_project()
     scenario(slug)
@@ -914,3 +925,71 @@ def test_detail_state_confirmed_row_is_unchanged(workspace):
     assert row[0] == "f-1" and row[5] == "1.311.914" and row[8] == "yes"
     add_invoice(slug, "pend", confirm=False)
     assert results.detail_state(slug, "pend")["confirmed_row"] is None
+
+
+def test_export_only_edits_match_outputs_and_reject_stale_source(ex):
+    layout_data = layout(("Supplier", "field:supplier", "text"), ("Total", "field:total_local", "number"))
+    table = ex.build_table(config(), [res("test-invoice")], layout_data, {})
+    original = ex.formatted_rows(table)
+    original_ids = table["row_ids"]
+    signature = table["layout_signature"]
+    edited = [["=café", "250,50"]]
+    ex.apply_export_edits(table, original, edited, original_ids, signature)
+    assert ex.formatted_rows(table) == edited
+    csv_text = ex.to_csv(table).decode("utf-8-sig")
+    assert "'=café" in csv_text and "250,50" in csv_text
+    sheet = load_workbook(io.BytesIO(ex.to_xlsx(table, "Test")), data_only=False).active
+    assert sheet.cell(2, 1).value == "=café"
+    assert sheet.cell(2, 1).data_type == "s"
+    assert sheet.cell(2, 2).value == 250.5
+    with pytest.raises(common.WorkspaceError):
+        ex.apply_export_edits(table, original, edited, original_ids, signature)
+    fresh = ex.build_table(config(), [res("test-invoice")], layout_data, {})
+    with pytest.raises(common.WorkspaceError):
+        ex.apply_export_edits(fresh, original, edited, [["different-invoice", 0]], signature)
+    remapped = layout(("Supplier", "constant:Proveedor Ejemplo SL", "text"), ("Total", "field:total_local", "number"))
+    remapped_table = ex.build_table(config(), [res("test-invoice")], remapped, {})
+    assert ex.formatted_rows(remapped_table) == original
+    with pytest.raises(common.WorkspaceError, match="layout changed"):
+        ex.apply_export_edits(remapped_table, original, edited, original_ids, signature)
+    reformatted = layout(("Supplier", "field:supplier"), ("Total", "field:total_local", "number"))
+    reformatted_table = ex.build_table(config(), [res("test-invoice")], reformatted, {})
+    assert ex.formatted_rows(reformatted_table) == original
+    with pytest.raises(common.WorkspaceError, match="layout changed"):
+        ex.apply_export_edits(reformatted_table, original, edited, original_ids, signature)
+
+
+def test_edited_download_requires_matching_layout_and_limits_cells(http):
+    slug = setup_project()
+    add_invoice(slug, "f-1", supplier="Equal")
+    chosen = layout(("Supplier", "field:supplier", "text"))
+    selection = {"invoices": ["f-1"]}
+    preview_data = ok(http(f"/api/exports/rows?project={slug}",
+                           {"layout": chosen, "selection": selection}, method="POST")).json()
+    payload = {"layout": chosen, "selection": selection, "format": "csv",
+               "original": preview_data["rows"], "rows": [["Changed"]],
+               "row_ids": preview_data["row_ids"], "layout_signature": preview_data["layout_signature"]}
+    response = ok(http(f"/api/exports/download?project={slug}", payload, method="POST"))
+    assert "Changed" in response.body.decode("utf-8-sig")
+    changed = layout(("Supplier", "constant:Equal", "text"))
+    assert http(f"/api/exports/download?project={slug}", payload | {"layout": changed}, method="POST").status == 400
+    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 10001]]}, method="POST").status == 400
+
+
+def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
+    slug = setup_project()
+    add_invoice(slug, "f-1", supplier="Equal")
+    saved = ok(http(f"/api/exports?project={slug}")).json()["layouts"][0]
+    draft = dict(saved, name="Draft name")
+    payload = {"layout": draft, "saved_layout": saved, "selection": {"invoices": ["f-1"]}}
+    preview_data = ok(http(f"/api/exports/rows?project={slug}", payload, method="POST")).json()
+    download = payload | {"format": "csv", "original": preview_data["rows"], "rows": preview_data["rows"],
+                          "row_ids": preview_data["row_ids"], "layout_signature": preview_data["layout_signature"]}
+    ok(http(f"/api/exports/download?project={slug}", download, method="POST"))
+    ok(http(f"/api/exports?project={slug}", {"value": [dict(saved, name="Changed elsewhere")]}, method="PUT"))
+    for route, data in (("rows", payload), ("download", download)):
+        reply = http(f"/api/exports/{route}?project={slug}", data, method="POST")
+        assert reply.status == 400
+        assert "changed elsewhere" in reply.json()["error"]
+    new = dict(draft, id="new-draft")
+    ok(http(f"/api/exports/rows?project={slug}", payload | {"layout": new, "saved_layout": None}, method="POST"))

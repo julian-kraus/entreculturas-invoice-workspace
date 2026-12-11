@@ -136,7 +136,7 @@ async function showSettingsSub(sub, force = false) {
   if (sub !== previous) { state.settingsDirty = false; state.exportDirty = false; }
   state.settingsSub = sub;
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
-    if (button.dataset.settingsSub === sub) button.setAttribute("aria-current", "page");
+    if (button.dataset.settingsSub === (sub === "sheet" ? "export" : sub)) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
   for (const panel of document.querySelectorAll("[data-settings-panel]")) {
@@ -187,6 +187,12 @@ function wire() {
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
     button.addEventListener("click", () => showSettingsSub(button.dataset.settingsSub).catch((err) => notify(err.message, true)));
   }
+  document.getElementById("panel-settings").addEventListener("open-funder-sheet", () => {
+    showSettingsSub("sheet").catch(error => notify(error.message, true));
+  });
+  document.getElementById("panel-settings").addEventListener("back-to-export", () => {
+    showSettingsSub("export").catch(error => notify(error.message, true));
+  });
   const dialog = document.getElementById("new-project-dialog");
   const projectForm = document.getElementById("new-project-form");
   const projectInputs = document.getElementById("new-project-inputs");

@@ -396,12 +396,20 @@ legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
 .export-pick { margin: 12px 0 0; }
 .toolbar label.inline, .card label.inline { display: flex; align-items: center; gap: 6px; }
 .export-columns { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: column; }
-.export-column { display: grid; grid-template-columns: minmax(10rem, 1.3fr) minmax(8rem, 1fr) minmax(8rem, .8fr) auto; gap: 10px; align-items: end; border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; background: #fff; }
-.export-column label { display: grid; gap: 3px; font-size: 0.82rem; color: var(--muted); }
-.export-column input, .export-column select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
-.column-source { display: grid; gap: 2px; padding-bottom: 6px; }
+.export-column { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: 12px; align-items: end; min-width: 0; border-radius: 6px; padding: 14px; background: #fff; }
+.export-column label { display: grid; gap: 3px; min-width: 0; font-size: 0.82rem; color: var(--muted); }
+.export-column input, .export-column select { width: 100%; min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
+.column-source { display: grid; gap: 3px; align-content: start; min-width: 0; overflow-wrap: anywhere; }
+.column-source-label { font-size: 0.82rem; color: var(--muted); }
+.column-actions { grid-column: 1 / -1; justify-content: flex-start; }
 .column-source .source { font-weight: 600; }
 #panel-export-layouts > .card, #panel-export-layouts > fieldset { margin-bottom: 12px; }
 #panel-export-layouts .radio { display: flex; gap: 6px; align-items: center; }
 #panel-export-layouts td { white-space: nowrap; }
-@media (max-width: 760px) { .export-column { grid-template-columns: minmax(0, 1fr); } }
+
+.layout-management { margin-bottom: 12px; }
+.layout-management summary { display: inline-block; cursor: pointer; background: #fff; color: var(--ink); border: 1px solid #7a8790; border-radius: 6px; padding: 6px 12px; }
+.layout-management summary::after { content: " ▾"; }
+.layout-management[open] summary::after { content: " ▴"; }
+.layout-management summary:hover { background: var(--surface-2); border-color: var(--muted); }
+.layout-management .action-row { margin-top: 10px; }

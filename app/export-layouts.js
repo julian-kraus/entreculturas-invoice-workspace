@@ -7,9 +7,9 @@ const SORTS = [["budget_line,invoice_date", "Budget line, then invoice date"], [
 const LOCALES = [["es", "Spanish: 1234,56"], ["en", "English: 1234.56"]];
 const FORMATS = [["", "Automatic"], ["text", "As read"], ["date", "Date 31/12/2025"], ["number", "Number 1234,56"],
   ["percent", "Percent"]];
-const PREVIEW_ROWS = 20;
 let previewRequest = 0;
 let previewTimer = null;
+let editingLayout = false;
 
 function storageKey() { return `export-layout:${state.current}`; }
 
@@ -30,6 +30,7 @@ function uniqueName(name) {
 }
 
 function current() { return state.exportDraft.find(l => l.id === state.exportLayout) || null; }
+function savedLayout(layout) { return state.exportSaved.find(item => item.id === layout.id) || null; }
 
 function sourceInfo(source) {
   if (source.startsWith("constant:")) return { label: "Fixed text", available: true };
@@ -38,7 +39,8 @@ function sourceInfo(source) {
 
 const sheetVisible = () => state.tab === "settings" && state.settingsSub === "sheet";
 
-export async function loadExports() {
+export async function loadExports({ keepView = false } = {}) {
+  if (!keepView) editingLayout = false;
   const [data, config, invoices] = await Promise.all([api("GET", "/api/exports"), api("GET", "/api/config"),
     api("GET", "/api/invoices")]);
   if (!sheetVisible()) return;
@@ -46,6 +48,7 @@ export async function loadExports() {
   state.exportTypes = config.invoice_types;
   state.invoices = invoices;
   state.exportDraft = clone(data.layouts);
+  state.exportSaved = clone(data.layouts);
   state.exportUnsaved = new Set();
   state.exportDirty = false;
   const saved = localStorage.getItem(storageKey());
@@ -102,15 +105,28 @@ function picker() {
   };
   const file = el("input", { type: "file", accept: ".json", hidden: true, onchange: () => importLayout(file) });
   const saved = layout && !state.exportUnsaved.has(layout.id);
-  return el("div", { class: "toolbar" },
-    state.exportDraft.length ? el("label", { class: "inline" }, "Layout", select) : el("p", { class: "muted", text: "No layouts yet." }),
-    button("New layout", () => add(null)),
-    layout ? button("Duplicate", () => add(layout)) : null,
-    layout ? button("Delete", remove) : null,
-    saved ? el("button", { type: "button", class: "ghost", "data-needs-save": "1", disabled: state.exportDirty,
-      onclick: () => download(`/api/exports/layout-file?${new URLSearchParams({ layout: layout.id })}`).catch(error => notify(error.message, true)) },
-    "Download layout") : null,
-    button("Import layout", () => file.click()), file);
+  const management = el("details", { class: "layout-management", onkeydown: event => {
+    if (event.key === "Escape" && management.open) {
+      event.stopPropagation();
+      management.open = false;
+      management.querySelector("summary")?.focus();
+    }
+  } },
+    el("summary", { text: "Manage layouts" }),
+    el("div", { class: "action-row" },
+      button("New layout", () => add(null)),
+      layout ? button("Duplicate", () => add(layout)) : null,
+      layout ? button("Delete", remove) : null,
+      saved ? el("button", { type: "button", class: "ghost", "data-needs-save": "1", disabled: state.exportDirty,
+        onclick: () => download(`/api/exports/layout-file?${new URLSearchParams({ layout: layout.id })}`).catch(error => notify(error.message, true)) },
+      "Download layout") : null,
+      button("Import layout", () => file.click()), file));
+  return el("div", { class: "layout-picker" },
+    el("div", { class: "toolbar" },
+      state.exportDraft.length ? el("label", { class: "inline" }, "Layout", select) : el("p", { class: "muted", text: "No layouts yet." }),
+      !editingLayout ? button("Edit layout", () => { editingLayout = true; renderExport(); document.getElementById("export-layouts-title")?.focus(); }) : null),
+    editingLayout ? management : null);
+
 }
 
 // A layout file from a colleague or another project: added to the draft, saved with Save changes.
@@ -177,10 +193,11 @@ function columnRow(layout, column, index) {
   }
   return el("li", { class: "export-column" },
     el("label", {}, "Column heading", header),
-    el("div", { class: "column-source" }, what,
+    el("div", { class: "column-source" },
+      el("span", { class: "column-source-label", text: "Source" }), what,
       info.available ? null : el("span", { class: "warning-text small", text: "Not available in this project" })),
     el("label", {}, "Format", format),
-    el("div", { class: "action-row" }, move(-1, "Move up"), move(1, "Move down"),
+    el("div", { class: "action-row column-actions", "aria-label": `Actions for ${title()}` }, move(-1, "Move up"), move(1, "Move down"),
       el("button", { type: "button", class: "ghost", "aria-label": `Remove ${title()}`,
         onclick: () => { columns.splice(index, 1); markDirty(true); document.getElementById("export-add-source")?.focus(); } }, "Remove")));
 }
@@ -203,19 +220,25 @@ function columnsEditor(layout) {
 function saveBar() {
   return el("div", { class: "savebar" },
     el("span", { id: "export-dirty-flag", class: "dirty", text: state.exportDirty ? "Unsaved changes" : "" }),
-    button("Discard", async () => { if (await confirmLeave()) { state.exportDirty = false; await loadExports(); } }),
+    button("Discard", async () => { if (await confirmLeave()) { state.exportDirty = false; await loadExports({ keepView: true }); } }),
     button("Save changes", saveLayouts, "primary"));
 }
 
 async function saveLayouts() {
+  const panel = document.getElementById("panel-export-layouts");
+  const project = state.current;
+  const submitted = clone(state.exportDraft);
+  panel.inert = true;
   try {
-    const { changes } = await api("PUT", "/api/exports", { value: state.exportDraft });
+    const { changes } = await api("PUT", "/api/exports", { value: submitted, expected: state.exportSaved }, project);
+    if (state.current !== project || !sheetVisible()) return;
     state.exportDirty = false;
     state.exportUnsaved = new Set();
     if (state.exportLayout) localStorage.setItem(storageKey(), state.exportLayout);
     notify(changes ? "Export layouts saved. The changes are in the history." : "Nothing changed.");
-    await loadExports();
+    await loadExports({ keepView: true });
   } catch (error) { notify(error.message, true); }
+  finally { panel.inert = false; }
 }
 
 // ---------- selection ----------
@@ -272,6 +295,29 @@ function setCopyEnabled(enabled) {
   for (const action of document.querySelectorAll("[data-needs-preview]")) action.disabled = !enabled;
 }
 
+// Drafts are scoped to this project, layout and selection, and survive a page refresh.
+function rowsKey(layout) {
+  return `export-rows:${JSON.stringify([state.current, layout.id, selectionBody()])}`;
+}
+
+function readRowsDraft(key) {
+  try { return JSON.parse(sessionStorage.getItem(key) || "null"); } catch { return null; }
+}
+
+window.addEventListener("beforeunload", event => {
+  try {
+    if (Object.keys(sessionStorage).some(key => key.startsWith("export-rows:"))) event.preventDefault();
+  } catch { /* Storage is unavailable. */ }
+});
+
+function clipboardTable(data, headings) {
+  const safe = value => {
+    const text = String(value).replace(/[\t\r\n]+/g, " ");
+    return /^[=+@]/.test(text) || (/^-/.test(text) && !/^-\d+(?:[.,]\d+)?%?$/.test(text)) ? `'${text}` : text;
+  };
+  return [...(headings ? [data.headers] : []), ...data.rows].map(row => row.map(safe).join("\t")).join("\r\n") + "\r\n";
+}
+
 function schedulePreview() {
   state.exportPreview = null;
   previewRequest++;
@@ -294,7 +340,7 @@ async function loadPreview() {
   }
   let data;
   try {
-    data = await api("POST", "/api/exports/rows", { layout, selection: selectionBody() });
+    data = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() });
   } catch (error) {
     if (request === previewRequest) {
       box.replaceChildren();
@@ -304,22 +350,64 @@ async function loadPreview() {
     return;
   }
   if (request !== previewRequest || !sheetVisible()) return;
+  const key = rowsKey(layout);
+  const draft = readRowsDraft(key);
+  const original = clone(data.rows);
+  const compatible = !draft || (JSON.stringify(draft.layoutSignature) === JSON.stringify(data.layout_signature) && JSON.stringify(draft.rowIds) === JSON.stringify(data.row_ids) && JSON.stringify(draft.original) === JSON.stringify(original) &&
+    JSON.stringify(draft.headers) === JSON.stringify(data.headers));
+  data.original = original;
+  data.draftKey = key;
+  data.staleDraft = !compatible;
+  if (compatible && draft) data.rows = draft.rows;
   state.exportPreview = data;
-  setCopyEnabled(true);
-  const shown = Math.min(PREVIEW_ROWS, data.row_count);
+  setCopyEnabled(compatible);
   const left = data.left_out ? ` · ${data.left_out} unconfirmed invoice${data.left_out === 1 ? "" : "s"} left out` : "";
-  const caption = `Showing ${shown} of ${data.row_count} row${data.row_count === 1 ? "" : "s"} from ${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}${left}`;
+  const caption = `${data.row_count} row${data.row_count === 1 ? "" : "s"} from ${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}${left}`;
   status.className = "small muted";
   status.textContent = caption;
-  box.replaceChildren(
+  const reset = button("Reset table edits", () => { sessionStorage.removeItem(key); loadPreview(); });
+  box.replaceChildren(...[
+    el("p", { class: "small muted", text: compatible ? "Edit cells for this export. Invoice records are not changed. Edits are kept in this browser tab." : "The invoice data or layout changed since you edited this table. Reset the old edits to continue." }),
+    !compatible ? button("Copy previous edits", () => copyText(clipboardTable(draft, true), "Previous table copied.")) : null,
+    draft ? reset : null,
     el("div", { class: "table-wrap" }, el("table", { class: "plain", "aria-labelledby": "export-preview-status" },
       el("thead", {}, el("tr", {}, data.headers.map(h => el("th", { scope: "col", text: h })))),
-      el("tbody", {}, data.rows.slice(0, PREVIEW_ROWS).map(row => el("tr", {}, row.map(cell => el("td", { text: cell })))))))
-  );
+      el("tbody", {}, data.rows.map((row, i) => el("tr", {}, row.map((cell, j) => el("td", {},
+        el("input", { type: "text", value: cell, maxlength: "10000", disabled: !compatible, "aria-label": `${data.headers[j] || "Column " + (j + 1)}, row ${i + 1}`,
+          onbeforeinput: event => {
+            const input = event.target;
+            if (event.data && input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length > 10000) {
+              event.preventDefault();
+              notify("A cell can contain at most 10,000 characters.", true);
+            }
+          },
+          onpaste: event => {
+            const input = event.target;
+            const text = event.clipboardData?.getData("text") || "";
+            if (input.value.length - (input.selectionEnd - input.selectionStart) + text.length > 10000) {
+              event.preventDefault();
+              notify("A cell can contain at most 10,000 characters. Shorten the pasted text and try again.", true);
+            }
+          },
+          oninput: event => {
+            const previous = data.rows[i][j];
+            data.rows[i][j] = event.target.value;
+            try {
+              sessionStorage.setItem(key, JSON.stringify({ headers: data.headers, layoutSignature: data.layout_signature, rowIds: data.row_ids, original, rows: data.rows }));
+              if (!reset.isConnected) box.insertBefore(reset, box.lastChild);
+            } catch {
+              data.rows[i][j] = previous;
+              event.target.value = previous;
+              notify("Could not keep this edit in the browser. Free browser storage and try again.", true);
+            }
+          } }))))))))
+  ].filter(Boolean));
 }
 
-async function download(path) {
-  const response = await fetch(projectUrl(path));
+async function download(path, body) {
+  const options = body === undefined ? { method: "GET" } :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await fetch(projectUrl(path), options);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error || `Download failed (${response.status})`);
@@ -334,25 +422,34 @@ async function download(path) {
 }
 
 function actions(layout) {
-  const copy = (key, message) => () => {
+  const copy = (key, message) => async () => {
     const data = state.exportPreview;
     if (!current()?.columns.length) { notify("This layout has no columns yet. Add a column first.", true); return; }
     if (!data) { notify("The preview is still being updated. Try again in a moment.", true); return; }
     if (!data.row_count) { notify("There are no rows to copy for this selection.", true); return; }
-    copyText(data[key], message);
+    try {
+      const fresh = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() });
+      if (state.exportPreview !== data) return;
+      if (JSON.stringify(fresh.layout_signature) !== JSON.stringify(data.layout_signature) ||
+          JSON.stringify(fresh.row_ids) !== JSON.stringify(data.row_ids) ||
+          JSON.stringify(fresh.rows) !== JSON.stringify(data.original)) {
+        notify("The invoice data or layout changed. Refresh the table and review your previous edits before copying.", true);
+        return;
+      }
+      copyText(clipboardTable(data, key === "tsv"), message);
+    } catch (error) { notify(`Could not check the current invoice data. Your edits are still in this tab. ${error.message}`, true); }
   };
   const copyButton = (text, key, message, style = "ghost") => el("button", { type: "button", class: style,
     "data-needs-preview": "1", disabled: !state.exportPreview, onclick: copy(key, message) }, text);
-  const fileAction = (text, format) => el("button", { type: "button", class: "ghost", "data-needs-save": "1",
-    disabled: state.exportDirty, onclick: async () => {
-      const query = selectionQuery();
-      query.set("layout", layout.id);
-      query.set("format", format);
-      try { await download(`/api/exports/download?${query}`); } catch (error) { notify(error.message, true); }
+  const fileAction = (text, format) => el("button", { type: "button", class: "ghost", "data-needs-preview": "1",
+    disabled: !state.exportPreview, onclick: async () => {
+      const data = state.exportPreview;
+      if (!data || data.staleDraft) return;
+      try { await download("/api/exports/download", { layout, saved_layout: savedLayout(layout), selection: selectionBody(), format, original: data.original, rows: data.rows, row_ids: data.row_ids, layout_signature: data.layout_signature }); } catch (error) { notify(error.message, true); }
     } }, text);
   return el("div", { class: "action-row" },
-    copyButton("Copy table", "tsv", "Table copied with its headings. Paste it into your spreadsheet.", "primary"),
-    copyButton("Copy rows only", "tsv_rows_only", "Rows copied without headings. Paste them under your sheet's headings."),
+    copyButton("Copy with headings", "tsv", "Table copied with its headings. Paste it into your spreadsheet.", "primary"),
+    copyButton("Copy without headings", "tsv_rows_only", "Rows copied without headings. Paste them under your sheet's headings."),
     fileAction("Download Excel", "xlsx"), fileAction("Download CSV", "csv"),
     el("span", { id: "export-save-note", class: "small muted", hidden: !state.exportDirty, text: "Save the layout to download it." }));
 }
@@ -362,17 +459,33 @@ export function renderExport() {
   if (!state.exports) return;
   const layout = current();
   state.exportPreview = null;
+  const back = async event => {
+    if (!editingLayout) {
+      event.currentTarget.dispatchEvent(new CustomEvent("back-to-export", { bubbles: true }));
+      return;
+    }
+    if (state.exportDirty && !(await confirmLeave())) return;
+    if (state.exportDirty) {
+      await loadExports();
+    } else {
+      editingLayout = false;
+      renderExport();
+    }
+    document.getElementById("export-layouts-title")?.focus();
+  };
   panel.replaceChildren(
-    el("div", { class: "section-head" }, el("div", {}, el("h3", { id: "export-layouts-title", text: "Funder sheet" }),
-      el("p", { class: "muted", text: "Choose the columns of your funder's sheet, then copy the rows and paste them into it." }))),
+    el("div", { class: "section-head" }, el("button", { type: "button", class: "ghost back-button", text: "←",
+      "aria-label": editingLayout ? "Back to funder sheet" : "Back to Export",
+      title: editingLayout ? "Back to funder sheet" : "Back to Export", onclick: back }),
+      el("div", {}, el("h3", { id: "export-layouts-title", tabindex: "-1", text: editingLayout ? "Edit layout" : "Funder sheet" }),
+      el("p", { class: "muted", text: editingLayout ? "Choose the columns and format for your funder's sheet." : "Choose invoices, then copy or download the table for your funder." }))),
     picker(),
-    layout ? layoutOptions(layout) : null,
-    layout ? columnsEditor(layout) : null,
-    selectionBox(),
-    layout ? el("section", { class: "card" }, el("h4", { text: "Preview" }), actions(layout),
-      el("p", { id: "export-preview-status", class: "small muted", role: "status", "aria-live": "polite",
-        text: "Loading the preview…" }),
-      el("div", { id: "export-preview" })) : null,
-    saveBar());
-  if (layout) schedulePreview();
+    ...(editingLayout ? [layout ? layoutOptions(layout) : null, layout ? columnsEditor(layout) : null, saveBar()] : [
+      selectionBox(),
+      layout ? el("section", { class: "card" }, el("h4", { text: "Preview" }), actions(layout),
+        el("p", { id: "export-preview-status", class: "small muted", role: "status", "aria-live": "polite",
+          text: "Loading the preview…" }),
+        el("div", { id: "export-preview" })) : null,
+    ]));
+  if (layout && !editingLayout) schedulePreview();
 }

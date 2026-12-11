@@ -139,7 +139,7 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
   if (confirmedRow && !data.confirmed_row) container.append(exportMessage("Confirm the invoice review to copy its spreadsheet row."));
 }
 
-// The invoice's rows in the column order of the layout last chosen under Settings → Funder sheet.
+// The invoice's rows in the column order of the layout last chosen under Settings → Export → Funder sheet.
 async function copyConfirmedRows(id, project, fallback) {
   const { layouts } = await api("GET", "/api/exports", undefined, project);
   const saved = localStorage.getItem(`export-layout:${project}`);
@@ -179,7 +179,7 @@ export function openInvoiceExport(trigger) {
 }
 
 function invoiceExports(invoices, project) {
-  const title = el("h3", { text: "Individual invoice" });
+  const title = el("h3", { text: "Individual invoice results" });
   if (!invoices.length) {
     return { section: el("section", { class: "card" }, title,
       exportMessage("Check an invoice to export its results or confirm its review to copy its spreadsheet row.")) };
@@ -203,7 +203,8 @@ function invoiceExports(invoices, project) {
   const invoiceControl = select ? el("label", { for: "export-invoice", class: "export-invoice-label" }, "Checked invoice", select) :
     el("p", { class: "muted", text: `Checked invoice: ${invoices[0].file}` });
   return {
-    section: el("section", { class: "card" }, title, invoiceControl, options),
+    section: el("section", { class: "card" }, title,
+      exportMessage("Download findings and extracted values as a CSV, or copy the results."), invoiceControl, options),
     loadSelected,
   };
 }
@@ -327,10 +328,13 @@ export async function loadExports() {
   panel.replaceChildren(
     el("section", { class: "card" }, el("h3", { text: "Project results" }),
       exportMessage(errorMessage || (invoices.length
-        ? "One Excel workbook with the project's checked invoices, findings and extracted values."
+        ? "One Excel workbook with checked invoices, findings and extracted values. Funder sheet column settings do not affect it."
         : "Check an invoice to create the project workbook.")),
       el("div", { class: "action-row" }, reportButton)),
     invoiceOptions?.section,
+    el("section", { class: "card" }, el("h3", { text: "Funder sheet" }),
+      exportMessage("Choose columns for confirmed invoices and expense lines, then copy or download as Excel or CSV. These columns apply only to the funder sheet."),
+      button("Configure funder sheet", event => event.currentTarget.dispatchEvent(new CustomEvent("open-funder-sheet", { bubbles: true })))),
     el("section", { class: "card" }, el("h3", { text: "Project setup" }),
       exportMessage("Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips."),
       el("div", { class: "action-row" },

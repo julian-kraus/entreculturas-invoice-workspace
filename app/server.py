@@ -43,7 +43,7 @@ from common import (  # noqa: E402
     set_current_project, slugify, storage_slug, work_dir,
 )
 from export import (  # noqa: E402
-    available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
+    apply_export_edits, available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
     read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
 )
 from expenses import (  # noqa: E402
@@ -71,6 +71,15 @@ CONFIG_PARTS = {
 }
 SETUP_WRITE_LOCK = RLock()
 GUIDELINE_SUFFIXES = {".pdf", ".txt", ".md"}
+
+
+def checked_export_layout(slug: str, body: dict) -> dict:
+    layout = validate_layout(body.get("layout"))
+    if "saved_layout" in body:
+        persisted = next((item for item in load_layouts(slug) if item["id"] == layout["id"]), None)
+        if body["saved_layout"] != persisted:
+            raise WorkspaceError("The export layout changed elsewhere. Reload the layouts before continuing. Your table edits remain in this browser tab.")
+    return layout
 
 
 def invoice_list(slug: str) -> list[dict]:
@@ -550,8 +559,25 @@ class Handler(BaseHTTPRequestHandler):
                                           body.get("by") or "staff", body.get("expected"))
             return self.send_json(decided)
         if path == "/api/exports/rows":
-            layout = validate_layout(body.get("layout"))
-            return self.send_json(preview(export_table(slug, layout, body.get("selection") or {})))
+            with SETUP_WRITE_LOCK, review_lock(slug):
+                layout = checked_export_layout(slug, body)
+                table = preview(export_table(slug, layout, body.get("selection") or {}))
+            return self.send_json(table)
+        if path == "/api/exports/download":
+            kind = body.get("format")
+            if kind not in ("xlsx", "csv"):
+                raise WorkspaceError("Choose Excel or CSV.")
+            with SETUP_WRITE_LOCK, review_lock(slug):
+                layout = checked_export_layout(slug, body)
+                table = export_table(slug, layout, body.get("selection") or {})
+                apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
+            name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
+            data = to_xlsx(table, layout["name"]) if kind == "xlsx" else to_csv(table)
+            mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"
+            self.send_bytes(data, mime, name)
+            log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                                                       "rows": len(table["rows"]), "invoices": table["invoices"]})
+            return None
         if path == "/api/exports/import":
             return self.send_json(read_layout_file(body.get("file"), load_layouts(slug), load_config(slug)))
         if path == "/api/export/setup.xlsx":
@@ -593,7 +619,10 @@ class Handler(BaseHTTPRequestHandler):
         slug = self.scoped_project(required=True)
         if path == "/api/exports":
             body = self.read_body()
-            return self.send_json({"changes": save_layouts(slug, body.get("value"), body.get("by") or "staff")})
+            with SETUP_WRITE_LOCK, review_lock(slug):
+                if "expected" in body and body["expected"] != load_layouts(slug):
+                    raise WorkspaceError("The export layouts changed elsewhere. Discard and reload before saving again.")
+                return self.send_json({"changes": save_layouts(slug, body.get("value"), body.get("by") or "staff")})
         if not path.startswith("/api/config/"):
             return self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
         part = path.rsplit("/", 1)[1]
