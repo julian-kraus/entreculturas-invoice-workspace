@@ -241,6 +241,36 @@ function historyExportOptions(entries, project) {
     el("div", { class: "action-row" }, download), el("ul", { class: "history" }, rows));
 }
 
+function feedbackSummary(counts) {
+  const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+  return [plural(counts.reviewed_invoices, "reviewed invoice", "reviewed invoices"),
+    plural(counts.corrected_fields, "corrected value", "corrected values"),
+    plural(counts.overridden_rules, "changed finding", "changed findings"),
+    plural(counts.learnings, "tip", "tips"),
+    `${plural(counts.proposals, "suggested change", "suggested changes")} (${counts.approved_proposals} approved)`].join(" · ");
+}
+
+function feedbackExport(project) {
+  const status = el("p", { class: "muted small", role: "status", text: "Counting reviews…" });
+  api("GET", "/api/feedback/summary", undefined, project)
+    .then(counts => { status.textContent = `In the file now: ${feedbackSummary(counts)}.`; })
+    .catch(error => { status.textContent = error.message; });
+  return el("section", { class: "card" }, el("h3", { text: "Review feedback for the developers" }),
+    exportMessage("One file with what reviewers corrected, the rule decisions and their reasons, tips, suggested changes and the change history, so the developers can see where the assistant needs to improve."),
+    exportMessage("Each invoice gets a code instead of its name, and the values read from invoices and people's names are left out. Written reasons, notes and tips are included as written, so read them before you send the file."),
+    status,
+    el("details", {}, el("summary", { text: "What's in the file" }),
+      el("ul", { class: "small" }, [
+        "Invoices: type, check result and how many values and findings the reviewer changed.",
+        "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
+        "Rule reviews: what the assistant decided, the final decision and the reviewer's reason.",
+        "Rules and tips: the project's rules, who suggested them, and the tips for the assistant.",
+        "Suggested changes: what the assistant suggested, what you decided and the corrections it was based on.",
+        "History: changes to the setup with before and after; invoice events without their values.",
+      ].map(text => el("li", { text })))),
+    el("div", { class: "action-row" }, downloadLink("Download feedback file", "/api/export/feedback.json", project)));
+}
+
 function historyExports(project) {
   const options = el("div");
   const history = el("details", { ontoggle: () => {
@@ -283,6 +313,7 @@ export async function loadExports() {
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
         workbookButton("Download setup workbook", "/api/export/setup.xlsx", project))),
+    feedbackExport(project),
     historyExports(project));
   await invoiceOptions?.loadSelected?.();
 }

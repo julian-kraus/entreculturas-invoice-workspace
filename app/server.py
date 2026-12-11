@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import results as result_store  # noqa: E402
 import detect_rules  # noqa: E402
+import feedback  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
     load_config, load_json, log, now_iso, project_dir, read_history, result_path, save_json,
@@ -414,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path == "/api/rule-detection/status")
+        slug = self.scoped_project(required=path.startswith(invoice_export) or path in {
+            "/api/rule-detection/status", "/api/export/feedback.json", "/api/feedback/summary"})
         if path == "/api/rule-detection/status":
             return self.send_json(detect_rules.status(slug))
         if path == "/api/config":
@@ -479,6 +481,12 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             log(slug, "staff", "setup exported", {"format": "json"})
             return None
+        if path == "/api/export/feedback.json":
+            name, data = feedback.export(slug, "staff")
+            self.send_bytes(data, "application/json; charset=utf-8", name)
+            return None
+        if path == "/api/feedback/summary":
+            return self.send_json(feedback.summary(slug))
         if path == "/api/exports":
             return self.send_json({"layouts": load_layouts(slug), "sources": available_sources(load_config(slug)),
                                    "default": not layouts_path(slug).exists()})
