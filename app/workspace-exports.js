@@ -1,4 +1,4 @@
-import { api, button, copyText, el, notify, projectUrl, state, when } from "./workspace.js";
+import { api, button, copyText, el, notify, projectUrl, spreadsheetLiteral, state, when } from "./workspace.js";
 import { historyDetails, historyRow, loadProjectHistory } from "./workspace-tools.js";
 
 const invoiceSelections = new Map();
@@ -44,9 +44,8 @@ function reviewLabel(status) {
 }
 
 function csvCell(value) {
-  const text = String(value ?? "");
   // Quote each cell and treat formula-like imported text as a literal in spreadsheets.
-  const literal = typeof value !== "number" && /^[\s\u200b]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text) ? "'" + text : text;
+  const literal = String(spreadsheetLiteral(value));
   return '"' + literal.replaceAll('"', '""') + '"';
 }
 
@@ -128,11 +127,10 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
     }));
   const several = state.selected === id && (state.detail?.expense_lines || []).length > 1;
   if (confirmedRow && data.confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () => {
-    copyConfirmedRows(id, project, data.confirmed_row).catch(error => notify(error.message, true));
+    copyConfirmedRows(id, project, data.confirmed_row_tsv).catch(error => notify(error.message, true));
   }));
   if (confirmedRow && data.register_row) actions.append(button("Copy register row", () => {
-    const line = data.register_row.map(value => String(value ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
-    void copyText(line, "Register row copied.");
+    void copyText(data.register_row, "Register row copied.");
   }));
   container.replaceChildren(actions);
   if (!data.marked_pdf_url) container.append(exportMessage("This invoice has no marked PDF."));
@@ -145,7 +143,7 @@ async function copyConfirmedRows(id, project, fallback) {
   const saved = localStorage.getItem(`export-layout:${project}`);
   const layout = layouts.find(l => l.id === saved) || layouts[0];
   if (!layout) {
-    await copyText(fallback.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"), "Confirmed row copied in workbook column order.");
+    await copyText(fallback, "Confirmed row copied in workbook column order.");
     return;
   }
   const query = new URLSearchParams({ layout: layout.id, invoices: id });

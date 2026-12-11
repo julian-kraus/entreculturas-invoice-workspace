@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter
 from checks import final_fields, record_for_display
 from common import WorkspaceError, current_project, load_config, load_json, log, print_json, project_dir, rel
 from expenses import switched_off, visible_fields
+from export import spreadsheet_literal
 
 FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", "no applicable rules": "FBEBC8"}
 
@@ -162,13 +163,13 @@ def _build(slug: str, who: str = "assistant") -> str:
                                         field.get("value"), field.get("status"),
                                         "yes" if field.get("corrected") else ""])
     for sheet in (summary, register, findings, fields_sheet, suppliers_sheet):
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for index, column in enumerate(sheet.columns, start=1):
-            for cell in column:
-                # Invoice values and review explanations are user text, including a leading "=".
-                if cell.data_type == "f":
-                    cell.data_type = "s"
             width = max((len(str(c.value)) for c in column if c.value is not None), default=8)
             sheet.column_dimensions[get_column_letter(index)].width = min(max(width + 2, 10), 60)
         sheet.freeze_panes = "A2"
@@ -214,6 +215,10 @@ def _build_setup(slug: str, who: str = "staff") -> str:
         sheet.append(columns)
         for row in rows:
             sheet.append([str(row.get(c)) if isinstance(row.get(c), (list, dict)) else row.get(c) for c in columns])
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for col, _ in enumerate(columns, start=1):
