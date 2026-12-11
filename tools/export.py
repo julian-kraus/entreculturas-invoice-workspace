@@ -362,7 +362,7 @@ def apply_export_edits(table: dict, original, edited, row_ids, layout_signature)
         raise WorkspaceError("The invoice data or layout changed since this table was prepared. Refresh the table before downloading.")
     if (not isinstance(edited, list) or len(edited) != len(current) or
             any(not isinstance(row, list) or len(row) != len(table["headers"]) or
-                any(not isinstance(cell, str) or len(cell) > 10000 or any(c in cell for c in "\r\n\t")
+                any(not isinstance(cell, str) or len(cell) > 10000
                     for cell in row) for row in edited)):
         raise WorkspaceError("The edited table contains invalid values.")
     for i, row in enumerate(edited):
