@@ -43,6 +43,7 @@ const openSetupItems = new Set();
 let guidelineUploadResults = null;
 let pendingDetectionRefresh = null;
 let detectionRefreshRunning = false;
+let detectionStatus = null;
 
 function setupNotice(text, failed = false, unapplied = []) {
   const notice = document.getElementById("setup-notice");
@@ -63,6 +64,7 @@ export function clearSetup() {
   document.getElementById("rule-detection-status")?.remove();
   loadedProject = null;
   pendingDetectionRefresh = null;
+  detectionStatus = null;
   state.draft = null;
   state.editRule = null;
   document.getElementById("inbox-count").textContent = "";
@@ -177,6 +179,7 @@ export function renderSetup() {
     queueMicrotask(() => reconcileDetection());
   }
   const count = pendingCount();
+  renderDetectionStatus();
   const inboxTab = document.querySelector('[data-sub="inbox"]');
   inboxTab.hidden = count === 0;
   if (!count && state.setupSub === "inbox") state.setupSub = "rules";
@@ -247,41 +250,55 @@ function guidelinesView() {
       files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${project}". Include the source (file and page, or project information) for each proposal.`) : null));
 }
 
-window.addEventListener("rule-detection", async event => {
-  const { project, status, message } = event.detail;
-  if (project !== loadedProject || state.tab !== "setup") return;
+function renderDetectionStatus() {
+  if (!detectionStatus || !loadedProject || state.tab !== "setup") return;
+  const { status, message } = detectionStatus;
+  const count = pendingCount();
   let box = document.getElementById("rule-detection-status");
-  if (status === "idle" || message) {
-    if (!box) {
-      box = el("div", { id: "rule-detection-status", class: "setup-notice", role: "status", "aria-live": "polite" });
-      document.getElementById("setup-notice").after(box);
-    }
-    box.classList.toggle("error", status === "failed");
-    if (status === "idle") {
-      const hasGuidelines = (state.config.guidelines || []).length > 0;
-      box.replaceChildren(el("p", { text: hasGuidelines
-        ? "Check the added guidelines for rules using Codex."
-        : "Add guidelines to check them for rules." }));
-      if (hasGuidelines) {
-        const start = button("Check rules from guidelines", async () => {
-          if (project !== loadedProject || project !== state.current || state.tab !== "setup") return;
-          start.disabled = true;
-          await startRuleDetection(project);
-        });
-        box.append(start);
-      } else {
-        box.append(button("Add guidelines", () => document.querySelector('[data-sub="project"]')?.click()));
-      }
-    } else {
-      box.replaceChildren(el("p", { text: message }));
-    }
-    if (status === "failed") box.append(button("Retry rule detection", () => startRuleDetection(project)));
-    if (status === "completed" && event.detail.count > 0) {
-      box.append(button("Open Inbox", () => document.querySelector('[data-sub="inbox"]')?.click()));
-    }
-  } else {
+  // A completed run's count is historical. Inbox state is the live source of
+  // what still needs review, including proposals added through other paths.
+  if ((status === "completed" && !count) || (status !== "idle" && status !== "completed" && !message)) {
     box?.remove();
+    return;
   }
+  if (!box) {
+    box = el("div", { id: "rule-detection-status", class: "setup-notice", role: "status", "aria-live": "polite" });
+    document.getElementById("setup-notice").after(box);
+  }
+  box.classList.toggle("error", status === "failed");
+  if (status === "idle") {
+    const hasGuidelines = (state.config.guidelines || []).length > 0;
+    box.replaceChildren(el("p", { text: hasGuidelines
+      ? "Check the added guidelines for rules using Codex."
+      : "Add guidelines to check them for rules." }));
+    if (hasGuidelines) {
+      const project = loadedProject;
+      const start = button("Check rules from guidelines", async () => {
+        if (project !== loadedProject || project !== state.current || state.tab !== "setup") return;
+        start.disabled = true;
+        await startRuleDetection(project);
+      });
+      box.append(start);
+    } else {
+      box.append(button("Add guidelines", () => document.querySelector('[data-sub="project"]')?.click()));
+    }
+  } else if (status === "completed") {
+    box.replaceChildren(el("p", { text: `${count} proposed ${count === 1 ? "rule or change awaits" : "rules or changes await"} review in the Inbox.` }),
+      button("Open Inbox", () => document.querySelector('[data-sub="inbox"]')?.click()));
+  } else {
+    box.replaceChildren(el("p", { text: message }));
+    if (status === "failed") {
+      const project = loadedProject;
+      box.append(button("Retry rule detection", () => startRuleDetection(project)));
+    }
+  }
+}
+
+window.addEventListener("rule-detection", async event => {
+  const { project, status } = event.detail;
+  if (project !== loadedProject || state.tab !== "setup") return;
+  detectionStatus = event.detail;
+  renderDetectionStatus();
   if (status === "completed") {
     pendingDetectionRefresh = project;
     await reconcileDetection();
@@ -300,6 +317,7 @@ async function reconcileDetection() {
     state.config.pending_changes = config.pending_changes;
     state.draft.rules = clone(config.rules);
     state.draft.pending_changes = clone(config.pending_changes);
+    renderDetectionStatus();
     if (state.setupSub === "inbox" && !state.editRule) {
       const active = document.activeElement;
       const body = document.getElementById("setup-body");
