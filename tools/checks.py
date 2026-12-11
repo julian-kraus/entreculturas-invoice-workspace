@@ -222,9 +222,23 @@ def reviewed_findings(result: dict, findings: list[dict]) -> list[dict]:
     return reviewed
 
 
+def duplicate_number_key(number, type_id: str, config: dict) -> str:
+    """Normalize numeric funds-request numbers without changing other identifiers."""
+    normalized = plain(number)
+    is_funds_request = any(
+        field.get("type_id") == type_id and field.get("name") == "invoice_number"
+        and "funds request" in (field.get("label") or "").lower()
+        for field in config.get("fields", [])
+    )
+    if is_funds_request and normalized.isascii() and normalized.isdigit():
+        return "funds-request:" + (normalized.lstrip("0") or "0")
+    return normalized
+
+
 def applicable_rules(result: dict, config: dict) -> list[dict]:
-    """Confirmed rules in use for the result's type. A rule on a switched-off field is not applied either."""
-    from expenses import switched_off  # expenses reads corrected values from this module
+    """Confirmed rules in use for the result's type and enabled fields."""
+    from expenses import switched_off
+
     from rules import rule_applies
     off = switched_off(config, result.get("type_id"))
     return [r for r in config["rules"]
@@ -245,7 +259,7 @@ def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> di
     outcomes = apply_supplier_rules(outcomes, rules, result, project, apply_rule)
     outcomes.extend(consistency_findings(result))
     number = _field_value(fields, "invoice_number")
-    others = duplicates.get(plain(number), []) if number else []
+    others = duplicates.get(duplicate_number_key(number, result.get("type_id"), config), []) if number else []
     others = [i for i in others if i != result.get("invoice")]
     if others:
         outcomes.append({"rule_id": DUPLICATE_RULE, "name": "Invoice number used only once", "severity": "warning",
@@ -302,7 +316,8 @@ def checked_result(slug: str, result: dict, *, require_visual: bool = False) -> 
         hidden = switched_off(config, other.get("type_id"))
         number = None if "invoice_number" in hidden else _field_value(final_fields(other), "invoice_number")
         if number:
-            duplicates.setdefault(plain(number), []).append(path.stem)
+            key = duplicate_number_key(number, other.get("type_id"), config)
+            duplicates.setdefault(key, []).append(path.stem)
     return result | evaluate(result, config, duplicates)
 
 
