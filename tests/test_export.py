@@ -972,7 +972,9 @@ def test_edited_download_requires_matching_layout_and_limits_cells(http):
     assert "Changed" in response.body.decode("utf-8-sig")
     changed = layout(("Supplier", "constant:Equal", "text"))
     assert http(f"/api/exports/download?project={slug}", payload | {"layout": changed}, method="POST").status == 400
-    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 10001]]}, method="POST").status == 400
+    longest = ok(http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32767]]}, method="POST"))
+    assert "a" * 32767 in longest.body.decode("utf-8-sig")
+    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32768]]}, method="POST").status == 400
 
 
 def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
