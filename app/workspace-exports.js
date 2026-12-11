@@ -45,7 +45,7 @@ function reviewLabel(status) {
 
 function csvCell(value) {
   // Quote each cell and treat formula-like imported text as a literal in spreadsheets.
-  const literal = String(spreadsheetLiteral(value)).replace(/[\t\r\n]/g, " ");
+  const literal = String(spreadsheetLiteral(value));
   return '"' + literal.replaceAll('"', '""') + '"';
 }
 

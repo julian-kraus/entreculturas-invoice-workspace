@@ -339,7 +339,7 @@ export function spreadsheetLiteral(value) {
 
 export function clipboardTable(data, headings) {
   const cell = value => {
-    const text = String(spreadsheetLiteral(value)).replace(/[\t\r\n]/g, " ");
+    const text = String(spreadsheetLiteral(value));
     return /[\t\r\n"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
   };
   return [...(headings ? [data.headers] : []), ...data.rows]

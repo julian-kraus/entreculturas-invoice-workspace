@@ -314,14 +314,14 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
 
 # ---------- output ----------
 
-def spreadsheet_literal(value):
-    """Prefix risky text while preserving numeric values and numeric-looking negative text."""
+def spreadsheet_literal(value, *, xlsx=False):
+    """Protect risky text; XLSX callers must also set the cell type to string."""
     if not isinstance(value, str):
         return value
     if re.fullmatch(r"-\d+(?:[.,]\d+)?%?", value):
         return value
     if value.startswith(("\t", "\r", "\n")) or re.match(r"^[\s\u200b]*[=+\-@＝＋－＠]", value):
-        return "'" + value
+        return value if xlsx else "'" + value
     return value
 
 
@@ -333,8 +333,7 @@ def spreadsheet_row(values):
 
 
 def delimited_cell(value):
-    value = spreadsheet_literal(value)
-    return re.sub(r"[\t\r\n]", " ", value) if isinstance(value, str) else value
+    return spreadsheet_literal(value)
 
 
 def format_cell(value, fmt: str, locale: str = "es") -> str:
@@ -403,7 +402,7 @@ def to_xlsx(table: dict, title: str) -> bytes:
     sheet = book.active
     sheet.title = re.sub(r"[\[\]:*?/\\]", "", title).strip()[:31] or "Export"
     for column, header in enumerate(table["headers"], start=1):
-        cell = sheet.cell(row=1, column=column, value=spreadsheet_literal(header))
+        cell = sheet.cell(row=1, column=column, value=spreadsheet_literal(header, xlsx=True))
         cell.data_type, cell.font = "s", Font(bold=True)
     for number, row in enumerate(table["rows"], start=2):
         for column, (value, fmt) in enumerate(zip(row, table["formats"]), start=1):
@@ -418,7 +417,7 @@ def to_xlsx(table: dict, title: str) -> bytes:
             elif isinstance(value, int):
                 cell.value = value
             else:
-                cell.value = spreadsheet_literal(value if isinstance(value, str) else format_cell(value, fmt, table["locale"]))
+                cell.value = spreadsheet_literal(value if isinstance(value, str) else format_cell(value, fmt, table["locale"]), xlsx=True)
                 cell.data_type = "s"
     for column, header in enumerate(table["headers"], start=1):
         sheet.column_dimensions[get_column_letter(column)].width = min(max(len(header) + 2, 12), 40)
