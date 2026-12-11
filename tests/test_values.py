@@ -47,6 +47,7 @@ def test_parse_date_current_formats(value, expected):
 def test_parse_date_invalid_values(value):
     assert parse_date(value) is None
 
+
 @pytest.mark.parametrize("value,expected", [
     ("31DEC24", "2024-12-31"),
     ("31-Dec-24", "2024-12-31"),
