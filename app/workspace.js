@@ -320,3 +320,13 @@ export async function startRuleDetection(project) {
     }
   }
 }
+
+export async function dismissRuleDetectionFailure(project) {
+  if (!project || state.current !== project) return;
+  try {
+    const result = await api("POST", "/api/rule-detection/dismiss", {}, project);
+    if (state.current === project) announceDetection(project, result);
+  } catch (error) {
+    if (state.current === project) announceDetection(project, { status: "failed", message: error.message });
+  }
+}

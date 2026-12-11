@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -18,6 +19,25 @@ from rules import _propose
 
 _guard = Lock()
 _running: set[str] = set()
+
+
+def dismiss_failure(slug):
+    """Clear an old failure without interfering with an active detection."""
+    with _guard:
+        state = load_json(_state_path(slug), {}) or {"status": "idle"}
+        if state.get("status") == "failed" and slug not in _running:
+            try:
+                reservation = _reservation(slug)
+            except sqlite3.OperationalError:
+                return {"status": "running", "message": "Checking guidelines for rules…"}
+            try:
+                state = load_json(_state_path(slug), {}) or {"status": "idle"}
+                if state.get("status") == "failed":
+                    state = {"status": "idle"}
+                    save_json(_state_path(slug), state)
+            finally:
+                reservation.close()
+        return state
 
 
 def _state_path(slug):
@@ -159,6 +179,8 @@ def _run_once(slug):
             message += f" Skipped matching rules: {names}. Review their existing decisions before reopening."
         state = {"status": "completed", "message": message, "count": len(ids), "skipped": skipped}
     except Exception as error:
+        if not isinstance(error, WorkspaceError):
+            logging.exception("Unexpected rule detection error for project %s", slug)
         message = str(error) if isinstance(error, WorkspaceError) else "Rule detection could not complete. Try again or use the chat request."
         state = {"status": "failed", "message": message}
     return state

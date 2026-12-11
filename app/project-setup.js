@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, clone, compareLabels, confirmDelete, confirmLeave, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
+  api, askConfirm, button, clone, compareLabels, confirmDelete, confirmLeave, dismissRuleDetectionFailure, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
 
 const CHECK_LABEL = {
@@ -289,7 +289,8 @@ function renderDetectionStatus() {
     box.replaceChildren(el("p", { text: message }));
     if (status === "failed") {
       const project = loadedProject;
-      box.append(button("Retry rule detection", () => startRuleDetection(project)));
+      box.append(button("Retry rule detection", () => startRuleDetection(project)),
+        button("Dismiss", () => dismissRuleDetectionFailure(project)));
     }
   }
 }

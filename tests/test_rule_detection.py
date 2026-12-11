@@ -62,6 +62,37 @@ def test_detection_recovers_interrupted_job(tmp_path, monkeypatch):
     assert detect_rules.status(slug)["status"] == "failed"
 
 
+def test_dismiss_failure_persists_without_clearing_running_jobs(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
+    slug = create("Dismiss", None)
+    common.save_json(detect_rules._state_path(slug), {"status": "failed", "message": "Detection failed."})
+    assert detect_rules.dismiss_failure(slug) == {"status": "idle"}
+    assert detect_rules.status(slug) == {"status": "idle"}
+    common.save_json(detect_rules._state_path(slug), {"status": "running"})
+    detect_rules._running.add(slug)
+    try:
+        assert detect_rules.dismiss_failure(slug)["status"] == "running"
+    finally:
+        detect_rules._running.discard(slug)
+    common.save_json(detect_rules._state_path(slug), {"status": "failed", "message": "Old failure"})
+    reservation = detect_rules._reservation(slug)
+    try:
+        assert detect_rules.dismiss_failure(slug)["status"] == "running"
+        assert common.load_json(detect_rules._state_path(slug))["status"] == "failed"
+    finally:
+        reservation.close()
+
+
+def test_unexpected_detection_error_is_logged(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
+    slug = create("Diagnostic", None)
+    monkeypatch.setattr(detect_rules, "load_config", lambda slug: (_ for _ in ()).throw(RuntimeError("diagnostic detail")))
+    state = detect_rules._run_once(slug)
+    assert state["status"] == "failed"
+    assert "diagnostic detail" in caplog.text
+    assert "diagnostic detail" not in state["message"]
+
+
 def test_guideline_added_during_detection_is_in_next_run(tmp_path, monkeypatch):
     monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
     slug = create("Race", None)

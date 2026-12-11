@@ -516,6 +516,8 @@ class Handler(BaseHTTPRequestHandler):
         body = self.read_body()
         if path == "/api/rule-detection/start":
             return self.send_json(detect_rules.start(self.scoped_project(required=True)))
+        if path == "/api/rule-detection/dismiss":
+            return self.send_json(detect_rules.dismiss_failure(self.scoped_project(required=True)))
         if path == "/api/project/switch":
             set_current_project(check_id(str(body.get("slug", "")), "project"))
             log(body["slug"], "staff", "project selected", {})
