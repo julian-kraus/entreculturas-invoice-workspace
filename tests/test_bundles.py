@@ -89,6 +89,21 @@ def test_supplier_correction_survives_review_and_export(tmp_path, monkeypatch):
         assert rows[1][6] == "yes"
     finally:
         book.close()
+    fields = common.load_json(root / "fields.json")
+    fields[0]["enabled"] = False
+    common.save_json(root / "fields.json", fields)
+    book = load_workbook(report.build("demo"), read_only=True)
+    try:
+        assert list(book["Supplier invoices"].iter_rows(min_row=2, values_only=True)) == []
+    finally:
+        book.close()
+    fields[0]["enabled"] = True
+    common.save_json(root / "fields.json", fields)
+    book = load_workbook(report.build("demo"), read_only=True)
+    try:
+        assert len(list(book["Supplier invoices"].iter_rows(min_row=2, values_only=True))) == 2
+    finally:
+        book.close()
 
 
 def test_supplier_scoped_visual_checks_all_documents():
