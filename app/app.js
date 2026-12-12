@@ -10,7 +10,7 @@ import {
 import {
   loadHistory, loadSettings
 } from "./workspace-tools.js";
-import { loadExports, openInvoiceExport } from "./workspace-exports.js";
+import { loadExports } from "./workspace-exports.js";
 import { loadInvoiceRulesStatus } from "./invoice-rules-status.js";
 
 let resumeProjectGuidelines = () => {};
@@ -121,6 +121,7 @@ async function showTab(tab, force = false) {
   const noProject = !state.current && (tab === "invoices" || tab === "setup");
   document.getElementById("no-project").hidden = !noProject;
   if (noProject) { document.getElementById(`panel-${tab}`).hidden = true; return; }
+  if (tab === "export") { await Promise.all([loadExportLayouts(), loadExports()]); return; }
   if (tab === "settings") { await showSettingsSub(state.settingsSub, true); return; }
   if (tab === "invoices") {
     displayInvoiceView(Boolean(state.selected));
@@ -158,7 +159,14 @@ function wire() {
   });
   document.getElementById("invoice-detail").addEventListener("click", async (event) => {
     const exportAction = event.target.closest("[data-export-invoice]");
-    if (exportAction) { openInvoiceExport(exportAction); return; }
+    if (exportAction) {
+      if (!(await confirmLeave())) return;
+      state.reviewDirty = false;
+      state.exportPick = new Set([exportAction.dataset.exportInvoice]);
+      state.exportSelection.mode = "ids";
+      await showTab("export");
+      return;
+    }
     const action = event.target.closest("[data-edit-field]");
     if (!action) return;
     try {
@@ -361,10 +369,8 @@ function wire() {
   });
   document.getElementById("export-selected-btn").addEventListener("click", async () => {
     try {
-      await showTab("settings");
-      if (state.tab !== "settings") return;
       state.exportSelection.mode = "ids";
-      await showSettingsSub("sheet");
+      await showTab("export");
     } catch (error) { notify(error.message, true); }
   });
   document.getElementById("export-clear-btn").addEventListener("click", clearExportPick);
@@ -411,6 +417,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
   wire();
   try {
     await loadState();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`export-selection:${state.current}`) || "null");
+      if (saved) { state.exportSelection = saved.selection; state.exportPick = new Set(saved.ids); }
+    } catch { /* Storage is unavailable. */ }
     await showTab("invoices", true);
     if (!state.projects.length) document.getElementById("new-project-dialog").showModal();
     else resumeProjectGuidelines();

@@ -241,7 +241,7 @@ function invoiceHeader(filename, ...actions) {
 function deleteInvoiceButton(id, filename) {
   const project = state.current;
   const scope = invoiceScope;
-  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog", text: "Delete invoice",
+  return el("button", { type: "button", class: "ghost delete-item", text: "Delete invoice",
     onclick: async event => {
       const trigger = event.currentTarget;
       if (state.reviewDirty && !(await confirmLeave())) return;
@@ -408,7 +408,7 @@ function renderDetail(filename) {
   const checkRequest = candidate ? null : guardedCheckButton(result ? "Copy recheck request" : "Copy check request",
     result ? `Recheck ${basePrompt} against this project's confirmed rules. The displayed base revision is "${state.detail.revision}". Preserve any pending change.` :
       `Check ${basePrompt} against this project's confirmed rules only if it is still unchecked.`, project, invoiceScope);
-  const exportAction = result ? el("button", { type: "button", class: "ghost", text: "Export", "aria-haspopup": "dialog",
+  const exportAction = result ? el("button", { type: "button", class: "ghost", text: "Export",
     "data-export-invoice": id, "data-export-project": project }) : null;
   const header = invoiceHeader(filename, ...[exportAction, checkRequest, deleteInvoiceButton(id, filename)].filter(Boolean));
   const container = document.getElementById("invoice-detail");

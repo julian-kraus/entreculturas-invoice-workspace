@@ -14,7 +14,7 @@ export const state = {
   setupSub: null,
   setupDirty: false,
   inboxBusy: false,
-  settingsSub: "export",
+  settingsSub: "history",
   settingsDirty: false,
   settingsSaving: false,
   typeFilter: "",

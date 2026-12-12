@@ -1,6 +1,12 @@
 import { api, button, copyText, el, notify, projectUrl, spreadsheetLiteral, state, when } from "./workspace.js";
 import { historyDetails, historyRow, loadProjectHistory } from "./workspace-tools.js";
 
+const EXPORT_TEXT = {
+  resultsPdf: "Download results PDF",
+  workbook: "One Excel workbook with checked invoices, findings and extracted values. The table layout does not affect it.",
+  setup: "Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips. They leave out invoices, results and guidelines and are not a backup.",
+};
+
 const invoiceSelections = new Map();
 const historySelections = new Map();
 
@@ -112,7 +118,7 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
   }
   const actions = el("div", { class: "action-row" });
   if (data.marked_pdf_url) {
-    const pdf = downloadLink("Download marked PDF", data.marked_pdf_url, project);
+    const pdf = downloadLink(EXPORT_TEXT.resultsPdf, data.marked_pdf_url, project);
     if (finish) pdf.addEventListener("click", finish);
     actions.append(pdf);
   }
@@ -125,55 +131,11 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
       finish?.();
       void copyText(resultsText(data.results), "Invoice results copied.");
     }));
-  const several = state.selected === id && (state.detail?.expense_lines || []).length > 1;
-  if (confirmedRow && data.confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () => {
-    copyConfirmedRows(id, project, data.confirmed_row_tsv).catch(error => notify(error.message, true));
-  }));
-  if (confirmedRow && data.register_row) actions.append(button("Copy register row", () => {
+  if (data.register_row) actions.append(button("Copy register row", () => {
     void copyText(data.register_row, "Register row copied.");
   }));
   container.replaceChildren(actions);
   if (!data.marked_pdf_url) container.append(exportMessage("This invoice has no marked PDF."));
-  if (confirmedRow && !data.confirmed_row) container.append(exportMessage("Confirm the invoice review to copy its spreadsheet row."));
-}
-
-// The invoice's rows in the column order of the layout last chosen under Settings → Export → Funder sheet.
-async function copyConfirmedRows(id, project, fallback) {
-  const { layouts } = await api("GET", "/api/exports", undefined, project);
-  const saved = localStorage.getItem(`export-layout:${project}`);
-  const layout = layouts.find(l => l.id === saved) || layouts[0];
-  if (!layout) {
-    await copyText(fallback, "Confirmed row copied in workbook column order.");
-    return;
-  }
-  const query = new URLSearchParams({ layout: layout.id, invoices: id });
-  const data = await api("GET", `/api/exports/rows?${query}`, undefined, project);
-  await copyText(data.tsv_rows_only, `Copied in the column order of “${layout.name}”.`);
-}
-
-export function openInvoiceExport(trigger) {
-  const { exportInvoice: id, exportProject: project } = trigger.dataset;
-  const sameInvoice = () => state.tab === "invoices" && state.current === project && state.selected === id;
-  if (!sameInvoice()) return;
-  const options = el("div", { class: "export-options" });
-  const title = el("h2", { id: "invoice-export-title", text: "Export invoice results" });
-  const filename = state.invoices.find(invoice => invoice.id === id)?.file || id;
-  const description = el("div", { id: "invoice-export-description" },
-    el("p", { text: filename }), exportMessage(state.reviewDirty
-      ? "Exports use the last saved results. Your unsaved edits stay open in the review."
-      : "Choose a format for the saved results."));
-  const close = button("Close", () => dialog.close());
-  close.autofocus = true;
-  const dialog = el("dialog", { class: "invoice-export-dialog", "aria-labelledby": title.id,
-    "aria-describedby": description.id }, title, description, options, el("div", { class: "row-end" }, close));
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-    if (trigger.isConnected) trigger.focus();
-    else if (sameInvoice()) document.querySelector("#invoice-detail [data-export-invoice]")?.focus();
-  }, { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
-  void loadInvoiceOptions(options, id, project, () => dialog.open && sameInvoice(), { finish: () => dialog.close() });
 }
 
 function invoiceExports(invoices, project) {
@@ -185,7 +147,7 @@ function invoiceExports(invoices, project) {
 
   const options = el("div", { class: "export-options" });
   const loadSelected = () => loadInvoiceOptions(options, select ? select.value : invoices[0].id, project,
-    () => project === state.current && state.tab === "settings" && state.settingsSub === "export", { confirmedRow: true });
+    () => project === state.current && state.tab === "export", { confirmedRow: true });
   const displayNames = new Map();
   for (const invoice of invoices) displayNames.set(invoice.file, (displayNames.get(invoice.file) || 0) + 1);
   const select = invoices.length > 1 ? el("select", { id: "export-invoice", onchange: () => {
@@ -317,8 +279,7 @@ export async function loadExports() {
   try {
     invoices = (await api("GET", "/api/invoices", undefined, project)).filter(invoice => invoice.revision);
   } catch (error) { errorMessage = error.message; }
-  if (project !== state.current || state.tab !== "settings" ||
-      state.settingsSub !== "export" || !loading.isConnected) return;
+  if (project !== state.current || state.tab !== "export" || !loading.isConnected) return;
 
   const reportButton = workbookButton("Download project workbook", "/api/report", project);
   reportButton.disabled = !invoices.length;
@@ -326,15 +287,12 @@ export async function loadExports() {
   panel.replaceChildren(
     el("section", { class: "card" }, el("h3", { text: "Project results" }),
       exportMessage(errorMessage || (invoices.length
-        ? "One Excel workbook with checked invoices, findings and extracted values. Funder sheet column settings do not affect it."
+        ? EXPORT_TEXT.workbook
         : "Check an invoice to create the project workbook.")),
       el("div", { class: "action-row" }, reportButton)),
     invoiceOptions?.section,
-    el("section", { class: "card" }, el("h3", { text: "Funder sheet" }),
-      exportMessage("Choose columns for confirmed invoices and expense lines, then copy or download as Excel or CSV. These columns apply only to the funder sheet."),
-      button("Configure funder sheet", event => event.currentTarget.dispatchEvent(new CustomEvent("open-funder-sheet", { bubbles: true })))),
     el("section", { class: "card" }, el("h3", { text: "Project setup" }),
-      exportMessage("Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips."),
+      exportMessage(EXPORT_TEXT.setup),
       el("div", { class: "action-row" },
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
