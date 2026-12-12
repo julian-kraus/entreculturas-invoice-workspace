@@ -73,59 +73,6 @@ def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
     return [item for item in items if not mark_is_hidden(item, hidden)]
 
 
-def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
-    """Create readable pages explaining the findings and numbered marks."""
-    pages = []
-    width, height, margin = 1240, 1754, 80
-    body_font, title_font = font(25), font(38)
-    image = None
-    canvas = None
-    y = 0
-
-    def new_page():
-        nonlocal image, canvas, y
-        image = Image.new("RGB", (width, height), "white")
-        canvas = ImageDraw.Draw(image)
-        canvas.text((margin, margin), "Invoice findings", fill="black", font=title_font)
-        pages.append(image)
-        y = margin + 65
-
-    def write(text):
-        nonlocal y
-        for paragraph in str(text).split("\n"):
-            words = paragraph.split()
-            lines, line = [], ""
-            for word in words:
-                candidate = f"{line} {word}".strip()
-                if line and canvas.textlength(candidate, font=body_font) > width - margin * 2:
-                    lines.append(line)
-                    line = word
-                else:
-                    line = candidate
-            lines.append(line)
-            for line in lines:
-                if y > height - margin - 36:
-                    new_page()
-                canvas.text((margin, y), line, fill="black", font=body_font)
-                y += 34
-        y += 12
-
-    new_page()
-    write(f"Document: {result.get('display_file') or result.get('file') or result.get('invoice', '')}")
-    review = result.get("review") or {}
-    write(f"Review: {review.get('status', 'awaiting confirmation')} · Result: {result.get('status', '')}")
-    findings = result.get("rule_results") or []
-    if not findings:
-        write("No confirmed rules apply to this document.")
-    for finding in findings:
-        mark = next((m for m in items if m.get("rule_id") == finding.get("rule_id")), None)
-        location = f" · Page {mark['page']}, mark {mark['number']}" if mark else ""
-        write(f"{finding.get('name', '')} · {finding.get('outcome', '').replace('_', ' ')}{location}")
-        if finding.get("message"):
-            write(finding["message"])
-    return pages
-
-
 def draw(slug: str, invoice_id: str, *, result: dict | None = None,
          out_dir: Path | None = None, save_pages: bool = True) -> dict:
     from review_lock import review_lock
@@ -144,7 +91,9 @@ def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
     if out_dir is None:
         out_dir = work_dir(slug, invoice_id) / "redrawn"
     out_dir.mkdir(parents=True, exist_ok=True)
-    items = marks_for(result, switched_off(load_config(slug), result.get("type_id")))
+    from checks import record_for_display
+    from invoice_pdf import create_invoice_pdf
+    items = marks_for(record_for_display(result), switched_off(load_config(slug), result.get("type_id")))
     if any(item["page"] < 1 or item["page"] > len(page_files) for item in items):
         raise WorkspaceError("An evidence box points to a page outside this document. Check its page number.")
     marked_pages, outputs = [], []
@@ -171,8 +120,7 @@ def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
     pdf_path = out_dir / f"{invoice_id}-marked.pdf"
     if not marked_pages:
         raise WorkspaceError("The invoice has no readable pages.")
-    all_pages = summary_pages(result, items) + marked_pages
-    all_pages[0].save(pdf_path, save_all=True, append_images=all_pages[1:], resolution=150)
+    create_invoice_pdf(result, items, marked_pages, pdf_path)
     return {"invoice": invoice_id, "marks": items, "pages": outputs, "pdf": rel(pdf_path)}
 
 

@@ -994,3 +994,15 @@ def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
         assert "changed elsewhere" in reply.json()["error"]
     new = dict(draft, id="new-draft")
     ok(http(f"/api/exports/rows?project={slug}", payload | {"layout": new, "saved_layout": None}, method="POST"))
+
+
+def test_invoice_pdf_download_and_unchecked_error(http):
+    slug = bare_project()
+    add_invoice(slug, "pdf-one", confirm=False)
+    response = http(f"/api/export/invoice-pdf/pdf-one?project={slug}")
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.body.startswith(b"%PDF-")
+    response = http(f"/api/export/invoice-pdf/missing?project={slug}")
+    assert response.status == 400
+    assert "no result" in response.json()["error"].lower()

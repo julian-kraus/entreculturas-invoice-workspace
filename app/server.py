@@ -396,7 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path in {
+        invoice_pdf_export = "/api/export/invoice-pdf/"
+        slug = self.scoped_project(required=path.startswith((invoice_export, invoice_pdf_export)) or path in {
             "/api/rule-detection/status", "/api/delete/impact", "/api/export/feedback",
             "/api/export/feedback.json", "/api/feedback/summary"})
         if path == "/api/rule-detection/status":
@@ -440,6 +441,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
         if path == "/api/export/feedback":
             return self.send_json(feedback_summary(slug))
+        if path.startswith(invoice_pdf_export):
+            from marks import draw
+            invoice_id = check_id(path.removeprefix(invoice_pdf_export), "invoice")
+            rendered = draw(slug, invoice_id, save_pages=False)
+            return self.send_file(ROOT / rendered["pdf"], download=True)
         if path.startswith(invoice_export):
             invoice_id = check_id(path.removeprefix(invoice_export), "invoice")
             detail = result_store.detail_state(slug, invoice_id)
