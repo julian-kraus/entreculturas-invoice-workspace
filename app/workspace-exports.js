@@ -117,11 +117,9 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
     return;
   }
   const actions = el("div", { class: "action-row" });
-  if (data.marked_pdf_url) {
-    const pdf = downloadLink(EXPORT_TEXT.resultsPdf, data.marked_pdf_url, project);
-    if (finish) pdf.addEventListener("click", finish);
-    actions.append(pdf);
-  }
+  const pdf = downloadLink(EXPORT_TEXT.resultsPdf, `/api/export/invoice-pdf/${encodeURIComponent(id)}`, project);
+  if (finish) pdf.addEventListener("click", finish);
+  actions.append(pdf);
   actions.append(
     button("Download CSV", () => {
       downloadText(resultsCsv(data.results), "text/csv;charset=utf-8", `${id}-results.csv`);
@@ -135,7 +133,6 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
     void copyText(data.register_row, "Register row copied.");
   }));
   container.replaceChildren(actions);
-  if (!data.marked_pdf_url) container.append(exportMessage("This invoice has no marked PDF."));
 }
 
 function invoiceExports(invoices, project) {

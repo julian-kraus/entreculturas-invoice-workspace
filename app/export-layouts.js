@@ -415,11 +415,8 @@ async function loadPreview() {
   ].filter(Boolean));
   const pdfs = document.getElementById("export-invoice-pdfs");
   for (const id of new Set(data.row_ids.map(row => row[0]))) {
-    api("GET", `/api/export/invoice/${encodeURIComponent(id)}`).then(invoice => {
-      if (!pdfs.isConnected || state.exportPreview !== data || !invoice.marked_pdf_url) return;
-      const name = state.invoices.find(item => item.id === id)?.file || id;
-      pdfs.append(el("a", { class: "ghost-link", href: projectUrl(invoice.marked_pdf_url), text: `${EXPORT_TEXT.pdf}: ${name}` }));
-    }).catch(error => notify(error.message, true));
+    const name = state.invoices.find(item => item.id === id)?.file || id;
+    pdfs.append(el("a", { class: "ghost-link", href: projectUrl(`/api/export/invoice-pdf/${encodeURIComponent(id)}`, project), text: `${EXPORT_TEXT.pdf}: ${name}` }));
   }
 }
 
