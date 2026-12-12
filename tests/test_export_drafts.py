@@ -18,13 +18,13 @@ def test_draft_selection_marks_all_formats_and_lists_exclusions(ex):
     lay = layout(("Number", "field:invoice_number"), locale="en", sort=["selection"])
     excluded = ex.preview(ex.build_table(config(), items, lay, {}))
     assert excluded["left_out_invoices"] == [
-        {"id": "draft", "invoice": "draft", "filename": "draft", "reason": "review not confirmed"},
-        {"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "reason": "not checked yet"}]
+        {"id": "draft", "invoice": "draft", "filename": "draft", "file": "draft", "reason": "review not confirmed"},
+        {"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "file": "unchecked.png", "reason": "not checked yet"}]
     table = ex.build_table(config(), items, lay, {"include_drafts": True})
     p = ex.preview(table)
     assert p["headers"] == ["Review status", "Number"]
     assert p["rows"] == [["", "OK"], ["Draft", "D"]]
-    assert p["left_out_invoices"] == [{"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "reason": "not checked yet"}]
+    assert p["left_out_invoices"] == [{"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "file": "unchecked.png", "reason": "not checked yet"}]
     assert tsv_rows(ex, table) == [p["headers"]] + p["rows"]
     assert tsv_rows(ex, table, False) == p["rows"]
     assert list(csv.reader(io.StringIO(ex.to_csv(table).decode("utf-8-sig")))) == [p["headers"]] + p["rows"]
@@ -46,7 +46,7 @@ def test_draft_option_api_and_history(http):
     query = f"project={slug}&layout=expense-list&invoices=f-1,draft,unchecked&include_drafts=true"
     data = ok(http(f"/api/exports/rows?{query}")).json()
     assert data["row_count"] == 2
-    assert data["left_out_invoices"] == [{"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "reason": "not checked yet"}]
+    assert data["left_out_invoices"] == [{"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "file": "unchecked.png", "reason": "not checked yet"}]
     assert ok(http(f"/api/exports/download?{query}&format=csv"))
     assert history(slug, "export downloaded")[-1]["detail"]["include_drafts"] is True
     assert http(f"/api/exports/rows?{query[:-4]}wrong").status == 400

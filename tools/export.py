@@ -344,7 +344,7 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
     def confirmed(r):
         return (r.get("review") or {}).get("status") == "confirmed"
     selected = [r for r in chosen if checked(r) and (confirmed(r) or include_drafts)]
-    left_out = [{"id": r["invoice"], "invoice": r["invoice"], "filename": r.get("filename", r["invoice"]),
+    left_out = [{"id": r["invoice"], "invoice": r["invoice"], "filename": r.get("filename", r["invoice"]), "file": r.get("filename", r["invoice"]),
                  "reason": "not checked yet" if not checked(r) else "review not confirmed"}
                 for r in chosen if not checked(r) or (not confirmed(r) and not include_drafts)]
     position = {result["invoice"]: index for index, result in enumerate(chosen)}
