@@ -1042,20 +1042,10 @@ def test_draft_option_api_and_history(http):
                           "row_ids": posted["row_ids"], "layout_signature": posted["layout_signature"]}
     ok(http(f"/api/exports/download?project={slug}", download, method="POST"))
     assert history(slug, "export downloaded")[-1]["detail"]["include_drafts"] is True
-    assert http(f"/api/exports/rows?project={slug}", payload | {"selection": {"include_drafts": "yes"}}, method="POST").status == 400
-
-
-def test_draft_download_limits_edited_cells(http):
-    slug = setup_project()
-    add_invoice(slug, "draft", confirm=False, number="D")
-    payload = {"layout": layout(("Number", "field:invoice_number"), locale="en"),
-               "selection": {"include_drafts": True}}
-    posted = ok(http(f"/api/exports/rows?project={slug}", payload, method="POST")).json()
-    download = payload | {"format": "csv", "original": posted["rows"], "rows": posted["rows"],
-                          "row_ids": posted["row_ids"], "layout_signature": posted["layout_signature"]}
     longest = [row[:] for row in posted["rows"]]
     longest[0][1] = "a" * 32767
     response = ok(http(f"/api/exports/download?project={slug}", download | {"rows": longest}, method="POST"))
     assert "a" * 32767 in response.body.decode("utf-8-sig")
     longest[0][1] += "a"
     assert http(f"/api/exports/download?project={slug}", download | {"rows": longest}, method="POST").status == 400
+    assert http(f"/api/exports/rows?project={slug}", payload | {"selection": {"include_drafts": "yes"}}, method="POST").status == 400
