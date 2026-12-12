@@ -69,3 +69,15 @@ def test_invoice_pdf_download_and_unchecked_error(http):
     response = http(f"/api/export/invoice-pdf/missing?project={slug}")
     assert response.status == 400
     assert "no result" in response.json()["error"].lower()
+
+
+def test_invoice_pdf_nested_export_route(http):
+    slug = bare_project()
+    add_invoice(slug, "pdf-one", confirm=False)
+    response = http(f"/api/export/invoice/pdf-one/pdf?project={slug}")
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.body.startswith(b"%PDF-")
+    response = http(f"/api/export/invoice/missing/pdf?project={slug}")
+    assert response.status == 400
+    assert "no result" in response.json()["error"].lower()

@@ -441,9 +441,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
         if path == "/api/export/feedback":
             return self.send_json(feedback_summary(slug))
-        if path.startswith(invoice_pdf_export):
+        if path.startswith(invoice_pdf_export) or (path.startswith(invoice_export) and path.endswith("/pdf")):
             from marks import draw
-            invoice_id = check_id(path.removeprefix(invoice_pdf_export), "invoice")
+            invoice_path = (path.removeprefix(invoice_pdf_export) if path.startswith(invoice_pdf_export)
+                            else path.removeprefix(invoice_export).removesuffix("/pdf"))
+            invoice_id = check_id(invoice_path, "invoice")
             rendered = draw(slug, invoice_id, save_pages=False)
             return self.send_file(ROOT / rendered["pdf"], download=True)
         if path.startswith(invoice_export):
