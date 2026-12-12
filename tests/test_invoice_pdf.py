@@ -54,3 +54,18 @@ def test_long_report_wraps_and_renders_all_pages(tmp_path):
             if right > left and top > bottom:
                 assert 40 <= left <= right <= page.get_width() - 40
                 assert 40 <= bottom <= top <= page.get_height() - 40
+
+
+from test_export import add_invoice, bare_project, http, workspace  # noqa: E402, F401
+
+
+def test_invoice_pdf_download_and_unchecked_error(http):
+    slug = bare_project()
+    add_invoice(slug, "pdf-one", confirm=False)
+    response = http(f"/api/export/invoice-pdf/pdf-one?project={slug}")
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.body.startswith(b"%PDF-")
+    response = http(f"/api/export/invoice-pdf/missing?project={slug}")
+    assert response.status == 400
+    assert "no result" in response.json()["error"].lower()
