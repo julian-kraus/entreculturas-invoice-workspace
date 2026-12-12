@@ -344,7 +344,7 @@ def build_table(config: dict, results: list[dict], layout: dict, selection: dict
     def confirmed(r):
         return (r.get("review") or {}).get("status") == "confirmed"
     selected = [r for r in chosen if checked(r) and (confirmed(r) or include_drafts)]
-    left_out = [{"id": r["invoice"], "filename": r.get("filename", r["invoice"]),
+    left_out = [{"id": r["invoice"], "invoice": r["invoice"], "filename": r.get("filename", r["invoice"]),
                  "reason": "not checked yet" if not checked(r) else "review not confirmed"}
                 for r in chosen if not checked(r) or (not confirmed(r) and not include_drafts)]
     position = {result["invoice"]: index for index, result in enumerate(chosen)}
@@ -552,9 +552,10 @@ def make_selection(invoices: str | None = None, type_id: str | None = None, date
     selection = {} if invoices is None else {"invoices": [i.strip() for i in invoices.split(",") if i.strip()]}
     filters = {"type_id": type_id, "date_from": date_from, "date_to": date_to}
     if include_drafts is not None:
-        if include_drafts not in ("true", "false"):
+        flag = str(include_drafts).strip().lower()
+        if flag not in ("true", "1", "yes", "on", "false", "0", "no", "off", ""):
             raise WorkspaceError("Include drafts must be true or false.")
-        selection["include_drafts"] = include_drafts == "true"
+        selection["include_drafts"] = flag in ("true", "1", "yes", "on")
     return selection | {key: value for key, value in filters.items() if value is not None}
 
 
