@@ -11,6 +11,11 @@ const EXPORT_TEXT = {
   drafts: "Include unconfirmed invoices as drafts",
   all: "All invoices",
   pdf: "Download results PDF",
+  back: "Back to Export",
+  intro: "Choose the columns and format for your export.",
+  heading: "Export",
+  leftOutOne: "invoice left out",
+  leftOutMany: "invoices left out",
 };
 const CELL_LIMIT = 32767;
 const CELL_LIMIT_MESSAGE = "A cell can contain at most 32,767 characters.";
@@ -365,7 +370,7 @@ async function loadPreview() {
   if (compatible && draft) data.rows = draft.rows;
   state.exportPreview = data;
   setCopyEnabled(compatible);
-  const left = data.left_out ? ` · ${data.left_out} invoice${data.left_out === 1 ? "" : "s"} left out` : "";
+  const left = data.left_out ? ` · ${data.left_out} ${data.left_out === 1 ? EXPORT_TEXT.leftOutOne : EXPORT_TEXT.leftOutMany}` : "";
   const caption = `${data.row_count} row${data.row_count === 1 ? "" : "s"} from ${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}${left}`;
   status.className = "small muted";
   status.textContent = caption;
@@ -493,10 +498,10 @@ export function renderExport() {
   };
   panel.replaceChildren(...[
     editingLayout ? el("div", { class: "section-head" }, el("button", { type: "button", class: "ghost back-button", text: "←",
-      "aria-label": editingLayout ? "Back to Export" : "Back to Export",
-      title: editingLayout ? "Back to Export" : "Back to Export", onclick: back }),
-      el("div", {}, el("h3", { id: "export-layouts-title", tabindex: "-1", text: editingLayout ? "Edit layout" : "Export" }),
-      el("p", { class: "muted", text: "Choose the columns and format for your export." }))) : null,
+      "aria-label": EXPORT_TEXT.back,
+      title: EXPORT_TEXT.back, onclick: back }),
+      el("div", {}, el("h3", { id: "export-layouts-title", tabindex: "-1", text: editingLayout ? "Edit layout" : EXPORT_TEXT.heading }),
+      el("p", { class: "muted", text: EXPORT_TEXT.intro }))) : null,
     picker(),
     ...(editingLayout ? [layout ? layoutOptions(layout) : null, layout ? columnsEditor(layout) : null, saveBar()] : [
       selectionBox(),

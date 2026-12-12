@@ -1,6 +1,12 @@
 import { api, button, copyText, el, notify, projectUrl, spreadsheetLiteral, state, when } from "./workspace.js";
 import { historyDetails, historyRow, loadProjectHistory } from "./workspace-tools.js";
 
+const EXPORT_TEXT = {
+  resultsPdf: "Download results PDF",
+  workbook: "One Excel workbook with checked invoices, findings and extracted values. The table layout does not affect it.",
+  setup: "Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips. They leave out invoices, results and guidelines and are not a backup.",
+};
+
 const invoiceSelections = new Map();
 const historySelections = new Map();
 
@@ -112,7 +118,7 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
   }
   const actions = el("div", { class: "action-row" });
   if (data.marked_pdf_url) {
-    const pdf = downloadLink("Download results PDF", data.marked_pdf_url, project);
+    const pdf = downloadLink(EXPORT_TEXT.resultsPdf, data.marked_pdf_url, project);
     if (finish) pdf.addEventListener("click", finish);
     actions.append(pdf);
   }
@@ -281,12 +287,12 @@ export async function loadExports() {
   panel.replaceChildren(
     el("section", { class: "card" }, el("h3", { text: "Project results" }),
       exportMessage(errorMessage || (invoices.length
-        ? "One Excel workbook with checked invoices, findings and extracted values. The table layout does not affect it."
+        ? EXPORT_TEXT.workbook
         : "Check an invoice to create the project workbook.")),
       el("div", { class: "action-row" }, reportButton)),
     invoiceOptions?.section,
     el("section", { class: "card" }, el("h3", { text: "Project setup" }),
-      exportMessage("Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips. They leave out invoices, results and guidelines and are not a backup."),
+      exportMessage(EXPORT_TEXT.setup),
       el("div", { class: "action-row" },
         downloadLink("Download setup JSON", "/api/export/setup.json", project),
         downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
