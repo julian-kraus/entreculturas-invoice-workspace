@@ -1,22 +1,11 @@
 import {
-  api, askConfirm, button, clone, compareLabels, confirmDelete, confirmLeave, dismissRuleDetectionFailure, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
+  api, askConfirm, bindTranslation, button, clone, compareLabels, confirmDelete, confirmLeave, copyProposalRequest, dismissRuleDetectionFailure, el, notify, promptButton, radioGroup, state, uploadFiles, uploadSummary, when, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
+import { serverError, t, translateMessage } from "./i18n.js";
 
-const CHECK_LABEL = {
-  visual: "Judged by looking at the document",
-  required: "Value must be present",
-  date_in_period: "Date inside the project period",
-  range: "Number within a range",
-  enum: "One of a list of values",
-  regex: "Follows a pattern",
-};
-const SEVERITIES = [["error", "Error: fails the invoice"], ["warning", "Warning: needs a look"]];
-const FIELD_KINDS = { text: "Text", amount: "Amount", date: "Date" };
+const CHECK_METHODS = ["visual", "required", "date_in_period", "range", "enum", "regex"];
+const FIELD_KINDS = ["text", "amount", "date"];
 
-const PROJECT_LABEL = {
-  period_start: "Project start", period_end: "Project end", currency: "Local currency",
-  exchange_rate: "Exchange rate", reporting_currency: "Reporting currency", notes: "Project information",
-};
 // The export column each field of a type fills, the same way the server reads it.
 function exportKeys(typeId) {
   const known = new Set((state.config.export_keys || []).map(k => k.key));
@@ -47,12 +36,18 @@ let detectionStatus = null;
 
 function setupNotice(text, failed = false, unapplied = []) {
   const notice = document.getElementById("setup-notice");
-  notice.textContent = text;
-  if (unapplied.length) notice.append(el("details", {}, el("summary", { text: "Your unapplied edits" }),
-    ...unapplied.map(({ expected, edits }) => el("div", {}, el("b", { text: expected.name || expected.target_name || expected.id }),
-      el("ul", {}, Object.entries(edits).map(([key, value]) => el("li", { text: `${key}: ${changeText(value)}` })))))));
+  const message = el("span");
+  bindTranslation(message, () => { message.textContent = translateMessage(text); });
+  notice.replaceChildren(message);
+  if (unapplied.length) {
+    const summary = el("summary");
+    bindTranslation(summary, () => { summary.textContent = t("setup_unapplied_edits"); });
+    notice.append(el("details", {}, summary,
+      ...unapplied.map(({ expected, edits }) => el("div", {}, el("b", { text: expected.name || expected.target_name || expected.id }),
+        el("ul", {}, Object.entries(edits).map(([key, value]) => el("li", { text: `${key}: ${changeText(value)}` })))))));
+  }
   notice.classList.toggle("error", failed);
-  notice.hidden = !text;
+  notice.hidden = !translateMessage(text);
 }
 
 export function clearSetup() {
@@ -78,7 +73,9 @@ export async function loadSetup() {
   const request = setupRequest;
   const project = state.current;
   const body = document.getElementById("setup-body");
-  body.textContent = "Loading project setup…";
+  const loading = el("p");
+  bindTranslation(loading, () => { loading.textContent = t("setup_loading"); });
+  body.replaceChildren(loading);
   try {
     const config = await api("GET", "/api/config?inbox=1", undefined, project);
     if (request !== setupRequest || state.tab !== "setup") return;
@@ -91,8 +88,11 @@ export async function loadSetup() {
     void refreshRuleDetection(project);
   } catch (error) {
     if (request !== setupRequest || state.tab !== "setup") return;
-    body.replaceChildren(el("p", { text: "Could not load project setup." }),
-      button("Try again", () => loadSetup().catch(err => notify(err.message, true))));
+    const message = el("p");
+    const retry = button("", () => loadSetup().catch(err => notify(() => err.translation ? err.translation() : err.message, true)));
+    bindTranslation(message, () => { message.textContent = t("setup_load_failed"); });
+    bindTranslation(retry, () => { retry.textContent = t("setup_retry"); });
+    body.replaceChildren(message, retry);
     throw error;
   }
 }
@@ -105,7 +105,7 @@ function markDirty() {
   state.setupDirty = true;
   const flag = document.getElementById("dirty-flag");
   if (flag) {
-    flag.textContent = "Unsaved changes";
+    flag.textContent = t("setup_unsaved");
     for (const action of flag.parentElement.querySelectorAll("button")) action.disabled = false;
   }
 }
@@ -118,8 +118,10 @@ function bind(object, key, input, onChange = markDirty) {
   return input;
 }
 
-function typeOptions(withAll, allLabel = "All types") {
-  return [withAll ? el("option", { value: "", text: allLabel }) : null,
+function typeOptions(withAll) {
+  const option = el("option", { value: "" });
+  bindTranslation(option, () => { option.textContent = t("export_all_types"); });
+  return [withAll ? option : null,
     ...state.draft.invoice_types.map((t) => el("option", { value: t.id, text: t.name }))];
 }
 
@@ -138,8 +140,8 @@ function saveBar(part, rule = null) {
   const project = loadedProject;
   const draft = state.draft;
   const actions = el("div", { class: rule ? "action-row rule-save-actions" : "savebar setup-savebar" },
-    el("span", { id: "dirty-flag", class: "dirty", role: "status", text: state.setupDirty ? "Unsaved changes" : "" }),
-    button(rule && !state.setupDirty ? "Done" : "Discard", async () => {
+    el("span", { id: "dirty-flag", class: "dirty", role: "status" }),
+    button("", async () => {
       if (draft !== state.draft) return;
       if (!(await confirmLeave()) || draft !== state.draft) return;
       state.draft = clone(state.config);
@@ -148,7 +150,7 @@ function saveBar(part, rule = null) {
       renderSetup();
       if (rule) focusRuleRow(rule.id);
     }),
-    button("Save changes", async event => {
+    button("", async event => {
       if (draft !== state.draft || project !== state.current) return;
       const save = event.currentTarget;
       const panel = save.closest("#panel-setup");
@@ -157,20 +159,26 @@ function saveBar(part, rule = null) {
         const { changes } = await api("PUT", `/api/config/${part}`, { value: draft[part], expected: state.config[part] }, project);
         if (draft !== state.draft || state.tab !== "setup") return;
         state.setupDirty = false;
-        notify(changes ? "Changes saved." : "Nothing changed.");
+        notify(() => changes ? t("setup_saved") : t("setup_unchanged"));
         await loadSetup();
         if (rule && state.tab === "setup" && loadedProject === project) {
           panel.inert = false;
           focusRuleRow(rule.id);
         }
-      } catch (error) { notify(error.message, true); }
+      } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
       finally { panel.inert = false; }
     }, "primary"));
+  const flag = actions.querySelector("#dirty-flag");
+  const [discard, save] = actions.querySelectorAll("button");
+  bindTranslation(flag, () => { flag.textContent = state.setupDirty ? t("setup_unsaved") : ""; });
+  bindTranslation(discard, () => { discard.textContent = rule && !state.setupDirty ? t("setup_done") : t("setup_discard"); });
+  bindTranslation(save, () => { save.textContent = t("setup_save"); });
   for (const action of actions.querySelectorAll("button")) action.disabled = !state.setupDirty;
   if (!rule) return actions;
   actions.querySelector("button").disabled = false;
-  return el("div", { class: "savebar setup-savebar rule-editor-header" },
-    el("h3", { tabindex: "-1", text: "Edit rule" }), actions);
+  const heading = el("h3", { tabindex: "-1" });
+  bindTranslation(heading, () => { heading.textContent = t("setup_edit_rule"); });
+  return el("div", { class: "savebar setup-savebar rule-editor-header" }, heading, actions);
 }
 
 export function renderSetup() {
@@ -181,8 +189,7 @@ export function renderSetup() {
   const count = pendingCount();
   renderDetectionStatus();
   const inboxTab = document.querySelector('[data-sub="inbox"]');
-  inboxTab.hidden = count === 0;
-  if (!count && state.setupSub === "inbox") state.setupSub = "rules";
+  inboxTab.hidden = count === 0 && state.setupSub !== "inbox";
   for (const tab of document.querySelectorAll("[data-sub]")) {
     if (tab.dataset.sub === state.setupSub) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -195,17 +202,24 @@ export function renderSetup() {
 }
 
 function filterBar() {
-  const type = el("select", { "aria-label": "Invoice type", onchange: e => {
+  const type = el("select", { onchange: e => {
     for (const item of document.querySelectorAll("#setup-body details[data-remember-key]")) {
       if (item.open) openSetupItems.add(item.dataset.rememberKey);
       else openSetupItems.delete(item.dataset.rememberKey);
     }
     state.typeFilter = e.target.value;
     renderSetup();
-    document.querySelector('#setup-body select[aria-label="Invoice type"]')?.focus();
+    document.querySelector('#setup-body .setup-type-filter')?.focus();
   } }, typeOptions(true));
+  type.classList.add("setup-type-filter");
+  const label = el("span");
+  bindTranslation(label, () => { label.textContent = t("export_invoice_type"); });
+  bindTranslation(type, () => {
+    type.setAttribute("aria-label", t("export_invoice_type"));
+    type.options[0].textContent = t("export_all_types");
+  });
   type.value = state.typeFilter;
-  return el("label", {}, "Invoice type ", type);
+  return el("label", {}, label, " ", type);
 }
 
 function guidelinesView() {
@@ -222,14 +236,16 @@ function guidelinesView() {
         if (project !== loadedProject || state.tab !== "setup") return;
         state.config.guidelines = config.guidelines;
         section?.replaceWith(guidelinesView());
-      } catch (error) { notify(error.message, true); }
+        renderDetectionStatus();
+      } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
     }
-    if (results.some(result => !result.error)) await startRuleDetection(project);
+    if (results.some(result => result.analysis === "analyzed")) await startRuleDetection(project);
+    else if (results.some(result => !result.error)) await refreshRuleDetection(project);
     const allResults = [...previous, ...results];
     guidelineUploadResults = uploadSummary(allResults,
       failed => addGuidelines(failed, allResults.filter(result => !result.error)));
     guidelineUploadResults.addEventListener("click", event => {
-      if (event.target.textContent === "Dismiss") guidelineUploadResults = null;
+      if (!guidelineUploadResults.isConnected) guidelineUploadResults = null;
     });
     document.querySelector("#setup-body .guideline-upload-results")?.replaceChildren(guidelineUploadResults);
   }
@@ -237,27 +253,48 @@ function guidelinesView() {
     onchange: async e => {
       try {
         await addGuidelines(picker.files);
-      } catch (error) { notify(error.message, true); }
+      } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
       finally { picker.value = ""; }
     } });
+  const heading = el("h3");
+  const privacy = el("p", { class: "muted small" });
+  const empty = el("p", { class: "muted" });
+  const add = button(t("setup_guidelines_add"), () => picker.click());
+  const drop = el("div", { class: "project-document-drop" }, picker, add);
+  const dropHint = el("p", { class: "small muted" });
+  bindTranslation(dropHint, () => { dropHint.textContent = t("project_documents_hint"); });
+  drop.append(dropHint);
+  drop.addEventListener("dragover", event => { event.preventDefault(); drop.classList.add("drag-over"); });
+  drop.addEventListener("dragleave", () => drop.classList.remove("drag-over"));
+  drop.addEventListener("drop", event => {
+    event.preventDefault();
+    drop.classList.remove("drag-over");
+    void addGuidelines(event.dataTransfer.files).catch(error => notify(() => error.translation ? error.translation() : error.message, true));
+  });
+  const copy = files.length || notes ? button(t("setup_guidelines_copy"), () => copyProposalRequest(project, t("chat_propose_rules", { project })).catch(error => notify(() => error.translation ? error.translation() : error.message, true))) : null;
+  bindTranslation(heading, () => { heading.textContent = t("setup_guidelines_title"); });
+  bindTranslation(privacy, () => { privacy.textContent = t("setup_guidelines_privacy"); });
+  bindTranslation(empty, () => { empty.textContent = state.config.rules.length ? t("setup_guidelines_existing") : t("setup_guidelines_add_source"); });
+  bindTranslation(add, () => { add.textContent = t("setup_guidelines_add"); });
+  if (copy) bindTranslation(copy, () => { copy.textContent = t("setup_guidelines_copy"); });
   return el("section", { class: "guidelines" },
-    el("h3", { text: "Funder guidelines" }),
-    el("p", { class: "muted small", text: "Added guidelines are sent to Codex using your signed-in plan to detect proposed rules." }),
+    heading,
+    privacy,
     el("div", { class: "guideline-upload-results" }, guidelineUploadResults),
     files.length ? el("ul", { class: "guideline-files" }, files.map(name => el("li", {}, el("span", { text: name }), deleteButton("guideline", name, name)))) :
-      el("p", { class: "muted", text: state.config.rules.length ? "This setup contains rules. Add the source guidelines here so staff can verify them." : "Add the project guidelines, then ask the assistant to propose rules." }),
-    el("div", { class: "action-row" }, picker, button("Add guidelines", () => picker.click()),
-      files.length || notes ? promptButton("Copy rule proposal request", `Propose invoice rules from the guidelines and project information in project "${project}". Include the source (file and page, or project information) for each proposal.`) : null));
+      empty,
+    drop, el("div", { class: "action-row" }, copy));
 }
 
 function renderDetectionStatus() {
   if (!detectionStatus || !loadedProject || state.tab !== "setup") return;
-  const { status, message } = detectionStatus;
+  const { status, message, excluded_files: excludedFiles = [], pending_files: pendingFiles = [], uninspected_files: uninspectedFiles = [] } = detectionStatus;
   const count = pendingCount();
   let box = document.getElementById("rule-detection-status");
   // A completed run's count is historical. Inbox state is the live source of
   // what still needs review, including proposals added through other paths.
-  if ((status === "completed" && !count) || (status !== "idle" && status !== "completed" && !message)) {
+  if ((status === "completed" && !count && !excludedFiles.length && !pendingFiles.length && !uninspectedFiles.length) ||
+      (status !== "idle" && status !== "completed" && !message && !excludedFiles.length && !pendingFiles.length && !uninspectedFiles.length)) {
     box?.remove();
     return;
   }
@@ -266,33 +303,51 @@ function renderDetectionStatus() {
     document.getElementById("setup-notice").after(box);
   }
   box.classList.toggle("error", status === "failed");
+  const translatedText = (tag, render) => {
+    const node = el(tag);
+    return bindTranslation(node, () => { node.textContent = render(); });
+  };
+  const translatedButton = (render, action) => {
+    const node = button(render(), action);
+    return bindTranslation(node, () => { node.textContent = render(); });
+  };
   if (status === "idle") {
     const hasGuidelines = (state.config.guidelines || []).length > 0;
-    box.replaceChildren(el("p", { text: hasGuidelines
-      ? "Check the added guidelines for rules using Codex."
-      : "Add guidelines to check them for rules." }));
+    box.replaceChildren(translatedText("p", () => hasGuidelines
+      ? t("setup_detection_check_help") : t("setup_detection_add_help")));
     if (hasGuidelines) {
       const project = loadedProject;
-      const start = button("Check rules from guidelines", async () => {
+      const start = translatedButton(() => t("setup_detection_check"), async () => {
         if (project !== loadedProject || project !== state.current || state.tab !== "setup") return;
         start.disabled = true;
         await startRuleDetection(project);
       });
       box.append(start);
     } else {
-      box.append(button("Add guidelines", () => document.querySelector('[data-sub="project"]')?.click()));
+      box.append(translatedButton(() => t("setup_detection_add"), () => document.querySelector('[data-sub="project"]')?.click()));
     }
   } else if (status === "completed") {
-    box.replaceChildren(el("p", { text: `${count} proposed ${count === 1 ? "rule or change awaits" : "rules or changes await"} review in the Inbox.` }),
-      button("Open Inbox", () => document.querySelector('[data-sub="inbox"]')?.click()));
+    box.replaceChildren();
+    if (count) box.append(translatedText("p", () => t("setup_detection_pending", { count })),
+      translatedButton(() => t("setup_detection_inbox"), () => document.querySelector('[data-sub="inbox"]')?.click()));
   } else {
-    box.replaceChildren(el("p", { text: message }));
+    box.replaceChildren(translatedText("p", () => serverError(message)));
     if (status === "failed") {
       const project = loadedProject;
-      box.append(button("Retry rule detection", () => startRuleDetection(project)),
-        button("Dismiss", () => dismissRuleDetectionFailure(project)));
+      box.append(translatedButton(() => t("setup_detection_retry"), () => startRuleDetection(project)),
+        translatedButton(() => t("setup_detection_dismiss"), () => dismissRuleDetectionFailure(project)));
     }
   }
+  if (excludedFiles.length) box.append(translatedText("p", () => t(status === "completed" ? "detection_incomplete" : "detection_excluded")),
+    el("ul", {}, excludedFiles.map(name => el("li", { text: name }))));
+  if (pendingFiles.length) {
+    const project = loadedProject;
+    box.append(translatedText("p", () => t("detection_not_yet_analyzed")),
+      el("ul", {}, pendingFiles.map(name => el("li", { text: name }))),
+      translatedButton(() => t("setup_detection_check"), () => startRuleDetection(project)));
+  }
+  if (uninspectedFiles.length) box.append(translatedText("p", () => t("detection_status_unverified")),
+    el("ul", {}, uninspectedFiles.map(name => el("li", { text: name }))));
 }
 
 window.addEventListener("rule-detection", async event => {
@@ -338,7 +393,7 @@ async function reconcileDetection() {
       document.getElementById("inbox-count").textContent = `(${pendingCount()})`;
     }
   } catch (error) {
-    if (project === loadedProject) notify(error.message, true);
+    if (project === loadedProject) notify(() => error.translation ? error.translation() : error.message, true);
   } finally {
     detectionRefreshRunning = false;
     if (pendingDetectionRefresh && pendingDetectionRefresh !== project && pendingDetectionRefresh === loadedProject)
@@ -347,18 +402,45 @@ async function reconcileDetection() {
 }
 
 function ruleInputs(rule, onChange, inbox = false) {
+  const label = (key, control) => {
+    const text = el("span");
+    bindTranslation(text, () => { text.textContent = t(key); });
+    return el("label", {}, text, control);
+  };
   const input = (key, control) => {
     control.dataset.ruleKey = key;
     return bind(rule, key, control, onChange);
   };
+  const translated = key => {
+    const node = el("span");
+    bindTranslation(node, () => { node.textContent = t(key); });
+    return node;
+  };
+  const checkLabel = value => CHECK_METHODS.includes(value) ? t(`setup_check_method_${value}`) : (value || t("setup_check_method_visual"));
+  const translatedOption = (value, key, attributes = {}) => {
+    const option = el("option", { value, ...attributes });
+    bindTranslation(option, () => { option.textContent = t(key); });
+    return option;
+  };
   function checkSettings() {
-    const check = input("check", el("select", {}, Object.entries(CHECK_LABEL).map(([v, t]) => el("option", { value: v, text: t }))));
+    const check = input("check", el("select", {}, CHECK_METHODS.map(value => {
+      const option = el("option", { value });
+      bindTranslation(option, () => { option.textContent = checkLabel(value); });
+      return option;
+    })));
     check.value = rule.check;
-    const severity = radioGroup(`rule-severity-${rule.id}`, "If it fails", SEVERITIES, rule.severity || "error", value => {
+    const severity = radioGroup(`rule-severity-${rule.id}`, t("setup_check_if_fails"),
+      [["error", t("setup_check_error")], ["warning", t("setup_check_warning")]], rule.severity || "error", value => {
       rule.severity = value;
       onChange?.();
     });
-    const types = el("fieldset", { class: "rule-type-scope" }, el("legend", { text: "Invoice types" }));
+    bindTranslation(severity, () => {
+      severity.querySelector("legend").textContent = t("setup_check_if_fails");
+      severity.querySelectorAll("label").forEach((node, index) => {
+        node.lastChild.textContent = t(index ? "setup_check_warning" : "setup_check_error");
+      });
+    });
+    const types = el("fieldset", { class: "rule-type-scope" }, el("legend", {}, translated("setup_check_types")));
     const currentTypes = () => rule.type_ids?.length ? rule.type_ids : [rule.type_id];
     const all = el("input", { type: "checkbox", checked: currentTypes().includes("ALL") });
     const selections = state.draft.invoice_types.map(item => {
@@ -377,7 +459,7 @@ function ruleInputs(rule, onChange, inbox = false) {
     all.addEventListener("change", updateScope);
     for (const row of selections) row.checkbox.addEventListener("change", updateScope);
     selections.forEach(row => { row.checkbox.disabled = all.checked; });
-    types.append(el("label", { class: "inline-control" }, all, "Every invoice type"),
+    types.append(el("label", { class: "inline-control" }, all, translated("setup_check_every_type")),
       ...selections.map(row => el("label", { class: "inline-control" }, row.checkbox, row.item.name)));
     const fields = el("div", { class: "grid2" });
     function showCheckFields() {
@@ -392,39 +474,41 @@ function ruleInputs(rule, onChange, inbox = false) {
       const candidates = targets.length ? fieldsFor(targets[0]) : [];
       const options = candidates.filter(field => targets.every(typeId =>
         fieldsFor(typeId).some(other => other.name === field.name)));
-      const field = input("field", el("select", { required: true }, el("option", { value: "", "data-placeholder": true, text: "Choose a field" }),
+      const field = input("field", el("select", { required: true }, translatedOption("", "setup_check_choose_field", { "data-placeholder": true }),
         options.map(f => el("option", { value: f.name, text: `${f.label} (${f.name})` }))));
       field.value = rule.field || "";
-      fields.append(el("label", {}, "Field", field));
-      const label = { range: "Range (min,max)", enum: "Allowed values (comma separated)", regex: "Pattern" }[rule.check];
-      if (label) fields.append(el("label", {}, label, input("value", el("input", { value: rule.value || "" }))));
-      if (rule.check === "range") fields.append(el("label", {}, "Limit currency (optional)", input("currency",
+      fields.append(label("setup_check_field", field));
+      const valueKey = { range: "setup_check_range", enum: "setup_check_allowed", regex: "setup_check_pattern" }[rule.check];
+      if (valueKey) fields.append(label(valueKey, input("value", el("input", { value: rule.value || "" }))));
+      if (rule.check === "range") fields.append(label("setup_check_currency", input("currency",
         el("input", { value: rule.currency || "", maxlength: 3, placeholder: "EUR" }))));
     }
     check.addEventListener("change", () => {
       showCheckFields();
-      if (inbox) settings.querySelector("summary").textContent = `Check settings · ${CHECK_LABEL[rule.check]}`;
+      if (inbox) settings.querySelector("summary").textContent = t("setup_check_summary", { method: checkLabel(rule.check) });
     });
     showCheckFields();
     const documentScope = input("document_scope", el("select", {},
-      el("option", { value: "bundle", text: "Whole document bundle" }),
-      el("option", { value: "supplier_invoice", text: "Each supplier invoice" })));
+      translatedOption("bundle", "setup_check_bundle"),
+      translatedOption("supplier_invoice", "setup_check_supplier")));
     documentScope.value = rule.document_scope || "bundle";
     return el("div", { class: "rule-check-settings" },
-      types, el("div", { class: "grid2" }, el("label", {}, "How it is checked", check), severity,
-        el("label", {}, "Apply to", documentScope)),
-      fields, el("label", { class: "inline-control" }, input("enabled", el("input", { type: "checkbox", checked: rule.enabled !== false })), "In use"));
+      types, el("div", { class: "grid2" }, label("setup_check_method", check), severity,
+        label("setup_check_apply_to", documentScope)),
+      fields, el("label", { class: "inline-control" }, input("enabled", el("input", { type: "checkbox", checked: rule.enabled !== false })), translated("setup_check_enabled")));
   }
-  const settings = inbox ? el("details", { class: "rule-check-disclosure" }, el("summary", {
-    text: `Check settings · ${CHECK_LABEL[rule.check] || rule.check || "Visual check"}` })) : checkSettings();
+  const settings = inbox ? el("details", { class: "rule-check-disclosure" }, el("summary")) : checkSettings();
+  if (inbox) bindTranslation(settings.querySelector("summary"), () => {
+    settings.querySelector("summary").textContent = t("setup_check_summary", { method: checkLabel(rule.check) });
+  });
   if (inbox) settings.addEventListener("toggle", () => {
     if (settings.open && settings.childElementCount === 1) settings.append(checkSettings());
   });
   return el("div", { class: "card rule-inputs" },
-    el("label", {}, "Name", input("name", el("input", { required: true, value: rule.name || "" }))),
-    el("label", {}, "What the rule requires", input("description", el("textarea", { value: rule.description || "" }))),
-    el("label", {}, "Where to look", input("hint", el("textarea", { value: rule.hint || "" }))),
-    el("label", {}, "Source (document and page)", input("source", el("input", { value: rule.source || "" }))), settings);
+    label("setup_rule_name", input("name", el("input", { required: true, value: rule.name || "" }))),
+    label("setup_rule_requirement", input("description", el("textarea", { value: rule.description || "" }))),
+    label("setup_rule_where", input("hint", el("textarea", { value: rule.hint || "" }))),
+    label("setup_rule_source_input", input("source", el("input", { value: rule.source || "" }))), settings);
 }
 
 function ruleEditor(rule) {
@@ -434,8 +518,8 @@ function ruleEditor(rule) {
   const value = (entry, key) => key === "enabled" ? entry.enabled !== false : String(entry[key] ?? "");
   function updateActions() {
     state.setupDirty = inputs.some(key => value(rule, key) !== value(original, key));
-    bar.querySelector(".dirty").textContent = state.setupDirty ? "Unsaved changes" : "";
-    bar.querySelector("button").textContent = state.setupDirty ? "Discard" : "Done";
+    bar.querySelector(".dirty").textContent = state.setupDirty ? t("setup_unsaved") : "";
+    bar.querySelector("button").textContent = state.setupDirty ? t("setup_discard") : t("setup_done");
     bar.querySelector(".primary").disabled = !state.setupDirty;
     if (!state.setupDirty && pendingDetectionRefresh === loadedProject) queueMicrotask(() => reconcileDetection());
   }
@@ -443,7 +527,7 @@ function ruleEditor(rule) {
 }
 
 function typeName(type) {
-  if (type === "ALL") return "All invoice types";
+  if (type === "ALL") return t("setup_check_every_type");
   return state.draft.invoice_types.find(t => t.id === type)?.name || type;
 }
 
@@ -505,7 +589,10 @@ function decisionRequest(kind, item, approve) {
       const typed = kind === "change" && original[key] !== null && ["object", "number"].includes(typeof original[key]);
       if (typed && typeof value === "string") {
         try { edits[key] = JSON.parse(value); }
-        catch { throw new Error(`Enter a valid value for ${key} on ${item.target_name || item.name}.`); }
+        catch {
+          const translation = () => t("setup_invalid_value", { key, name: item.target_name || item.name });
+          throw Object.assign(new Error(translation()), { translation });
+        }
       } else edits[key] = value;
     }
   }
@@ -522,7 +609,7 @@ function validateInboxRows(entries) {
       if (item.name !== original.name && !item.name?.trim()) {
         const name = row.querySelector('[data-rule-key="name"]');
         name.focus();
-        setupNotice("Enter a name before confirming this rule.", true);
+        setupNotice(() => t("setup_rule_name_required"), true);
         return false;
       }
       if (["check", "type_id", "field"].some(k => item[k] !== original[k]) && item.check !== "visual" && !item.field) {
@@ -532,7 +619,7 @@ function validateInboxRows(entries) {
         const field = settings.querySelector('[data-rule-key="field"]');
         field.focus();
         field.reportValidity();
-        setupNotice("Choose a field for this rule before confirming.", true);
+        setupNotice(() => t("setup_rule_field_required"), true);
         return false;
       }
     } else {
@@ -553,8 +640,8 @@ async function decideInbox(entries, approve, batch, trigger) {
   if (batch) {
     const rules = entries.filter(entry => entry.kind === "rule").length;
     const changes = entries.length - rules;
-    const scope = state.typeFilter ? `the ${typeName(state.typeFilter)} filter` : "all invoice types";
-    if (!(await askConfirm(`Confirm ${rules} proposed rule${rules === 1 ? "" : "s"} and apply ${changes} change${changes === 1 ? "" : "s"} shown for ${scope}? This includes your edits.`, `Confirm all (${entries.length})`))) return;
+    const scope = state.typeFilter ? t("setup_inbox_scope_type", { type: typeName(state.typeFilter) }) : t("setup_inbox_scope_all");
+    if (!(await askConfirm(t("setup_inbox_confirm_prompt", { rules, changes, scope }), t("setup_inbox_confirm_all", { count: entries.length })))) return;
   }
   if (draft !== state.draft || !trigger.isConnected || state.inboxBusy) return;
   const panel = document.getElementById("panel-setup");
@@ -580,21 +667,21 @@ async function decideInbox(entries, approve, batch, trigger) {
       } else decisionApplied(result.kind, result.item);
     }
     const done = results.length - errors.length;
-    const single = entries[0].kind === "rule" ? (approve ? "Rule confirmed." : "Rule rejected.") :
-      (approve ? "Change approved and applied." : "Change rejected.");
-    const message = batch ? `Confirmed ${done} of ${entries.length} items.` : done ? single : "";
-    let failure = "";
-    if (errors.length) {
+    const noticeText = () => {
+      const single = entries[0].kind === "rule" ? (approve ? t("setup_rule_confirmed_notice") : t("setup_rule_rejected_notice")) :
+        (approve ? t("setup_change_approved_notice") : t("setup_change_rejected_notice"));
+      const message = batch ? t("setup_inbox_confirmed_count", { done, total: entries.length }) : done ? single : "";
       const first = errors[0];
-      failure = `${errors.length > 1 ? `${errors.length} items need attention. ` : ""}${first.current?.name || first.current?.target_name || first.id}: ${first.error}`;
-    }
+      const failure = first ? `${errors.length > 1 ? `${t("setup_inbox_attention_count", { count: errors.length })} ` : ""}${first.current?.name || first.current?.target_name || first.id}: ${serverError(first.error)}` : "";
+      return [message, failure].filter(Boolean).join(" ");
+    };
     inboxEdited();
     renderSetup();
     panel.inert = false;
     const rows = document.querySelectorAll(".setup-item-heading");
     (rows[Math.min(Math.max(0, index), rows.length - 1)] || document.querySelector(`[data-sub="${state.setupSub}"]`)).focus({ preventScroll: true });
-    setupNotice([message, failure].filter(Boolean).join(" "), Boolean(failure), unapplied);
-  } catch (error) { setupNotice(error.message, true); }
+    setupNotice(noticeText, Boolean(errors.length), unapplied);
+  } catch (error) { setupNotice(() => error.translation ? error.translation() : error.message, true); }
   finally {
     panel.inert = false;
     state.inboxBusy = false;
@@ -605,9 +692,12 @@ async function decideInbox(entries, approve, batch, trigger) {
 function decisionButtons(item, kind) {
   const decide = (approve, e) => decideInbox([{ kind, item }], approve, false, e.currentTarget);
   const original = kind === "rule" && state.config.rules.find(rule => rule.id === item.id);
+  const reject = button("", e => decide(false, e));
+  const approve = button("", e => decide(true, e), "primary");
+  bindTranslation(reject, () => { reject.textContent = t("setup_reject"); });
+  bindTranslation(approve, () => { approve.textContent = t(kind === "rule" ? "setup_confirm" : "setup_approve"); });
   return el("div", { class: "action-row", role: "group", "aria-label": item.name || item.target_name || item.id },
-    original ? deleteButton("rule", original, original.name || "this rule") : null,
-    button("Reject", e => decide(false, e)), button(kind === "rule" ? "Confirm" : "Approve", e => decide(true, e), "primary"));
+    original ? deleteButton("rule", original, original.name || original.id) : null, reject, approve);
 }
 
 const PART_OF = { rule: "rules", invoice_type: "invoice_types", field: "fields", tip: "learnings" };
@@ -622,7 +712,7 @@ function onFirst(part, items) {
 
 function setupIdle() {
   if (!state.setupDirty) return true;
-  notify("Save or discard your changes first.", true);
+  notify(() => t("setup_save_first"), true);
   return false;
 }
 
@@ -637,18 +727,18 @@ async function saveInUse(part, id, inUse, trigger) {
   if (trigger) trigger.disabled = true;
   try {
     await api("PUT", `/api/config/${part}`, { value, expected: state.config[part] }, project);
-    notify(inUse ? "Switched on." : "Switched off. You can switch it on again at any time.");
+    notify(() => t(inUse ? "setup_switched_on" : "setup_switched_off"));
     await loadSetup();
   } catch (error) {
-    notify(error.message, true);
+    notify(() => error.translation ? error.translation() : error.message, true);
     if (trigger?.isConnected) trigger.disabled = false;
   }
 }
 
-function deleteButton(kind, item, label, text = "Delete") {
+function deleteButton(kind, item, label, text = null) {
   const project = loadedProject;
-  return el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog",
-    "aria-label": `${text} ${label}`, text, onclick: async event => {
+  const control = el("button", { type: "button", class: "ghost delete-item", "aria-haspopup": "dialog",
+    onclick: async event => {
       const trigger = event.currentTarget;
       if (!setupIdle() || project !== state.current) return;
       try {
@@ -656,26 +746,38 @@ function deleteButton(kind, item, label, text = "Delete") {
         if (project !== state.current || state.tab !== "setup") return;
         if (answer === "switch-off") {
           await saveInUse(PART_OF[kind], item.id, false);
-          document.querySelector(`[aria-label="${CSS.escape(`Switch on ${label}`)}"]`)?.focus();
+          document.querySelector(`[aria-label="${CSS.escape(t("setup_switch_on_label", { label }))}"]`)?.focus();
         }
         if (answer === "deleted") {
-          notify(`Deleted "${label}".`);
+          notify(() => t("setup_deleted", { label }));
           await loadSetup();
           document.querySelector(`[data-sub="${CSS.escape(state.setupSub)}"]`)?.focus();
         }
-      } catch (error) { notify(error.message, true); }
+      } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
     } });
+  bindTranslation(control, () => {
+    control.textContent = t(text ? "setup_delete_rule" : "delete");
+    control.setAttribute("aria-label", t("setup_delete_label", { label }));
+  });
+  return control;
 }
 
 function switchOnButton(part, item, label) {
-  return el("button", { type: "button", class: "ghost", "aria-label": `Switch on ${label}`, text: "Switch on",
+  const control = el("button", { type: "button", class: "ghost",
     onclick: event => saveInUse(part, item.id, true, event.currentTarget) });
+  bindTranslation(control, () => {
+    control.textContent = t("setup_switch_on");
+    control.setAttribute("aria-label", t("setup_switch_on_label", { label }));
+  });
+  return control;
 }
 
 function itemHead(part, kind, item, label, ...extra) {
   const off = isOff(part, item);
+  const offBadge = off ? el("span", { class: "pill off" }) : null;
+  if (offBadge) bindTranslation(offBadge, () => { offBadge.textContent = t("setup_off"); });
   return el("div", { class: "head" }, el("div", { class: "item-title" }, el("b", { text: label }), ...extra,
-    off ? el("span", { class: "pill off", text: "Off" }) : null),
+    offBadge),
     el("div", { class: "action-row" }, off ? switchOnButton(part, item, label) : null, deleteButton(kind, item, label)));
 }
 
@@ -685,15 +787,18 @@ function rowError(kind, id) {
   if (!error) return null;
   const original = state.config[entryPart(kind)].find(row => row.id === id);
   const stale = JSON.stringify(original) !== JSON.stringify(error.current);
-  return el("div", { class: "inbox-error" }, el("p", { text: error.error }),
-    stale ? button("Review latest version", async () => {
+  const review = stale ? button("", async () => {
       const draft = state.draft;
-      if (!(await askConfirm("Replace this item’s draft with its latest version?", "Use latest version")) || draft !== state.draft) return;
+      if (!(await askConfirm(t("setup_inbox_replace_draft"), t("setup_inbox_use_latest"))) || draft !== state.draft) return;
       replaceEntry(entryPart(kind), id, error.current);
       inboxErrors.delete(key);
       inboxEdited();
       renderSetup();
-    }) : null);
+    }) : null;
+  if (review) bindTranslation(review, () => { review.textContent = t("setup_inbox_review_latest"); });
+  const message = el("p");
+  bindTranslation(message, () => { message.textContent = serverError(error.error); });
+  return el("div", { class: "inbox-error" }, message, review);
 }
 
 function rememberedDetails(key, ...children) {
@@ -707,7 +812,8 @@ function rememberedDetails(key, ...children) {
 }
 
 function setupRow(title, meta, details, actions, key) {
-  const metadata = el("span", { class: "row-meta", text: meta });
+  const metadata = el("span", { class: "row-meta" });
+  bindTranslation(metadata, () => { metadata.textContent = typeof meta === "function" ? meta() : meta; });
   if (actions) {
     return el("article", { class: "setup-row inbox-item", "data-inbox-key": key },
       el("div", { class: "setup-item" },
@@ -723,25 +829,35 @@ function ruleRow(rule) {
     const original = state.config.rules.find(item => item.id === rule.id);
     const details = el("div", { class: "setup-row-details" },
       rule.reason ? el("p", { text: rule.reason }) : null, ruleInputs(rule, inboxEdited, true), rowError("rule", rule.id));
-    return setupRow(original.name || original.id, `New rule · ${ruleScopeName(original)}`, details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
+    return setupRow(original.name || original.id, () => t("setup_inbox_new_rule", { scope: ruleScopeName(original) }), details, decisionButtons(rule, "rule"), entryKey("rule", rule.id));
   }
-  const edit = button("Edit rule", () => {
+  const edit = button(t("setup_rule_edit"), () => {
     state.editRule = rule.id;
     renderSetup();
     document.querySelector(".rule-editor-header h3").focus();
   });
+  bindTranslation(edit, () => { edit.textContent = t("setup_rule_edit"); });
   edit.dataset.editRule = rule.id;
+  const translatedText = (key, value) => {
+    const node = el("p");
+    return bindTranslation(node, () => { node.textContent = t(key, value === undefined ? {} : { value }); });
+  };
+  const metadata = el("p", { class: "muted small" });
+  bindTranslation(metadata, () => {
+    metadata.textContent = [CHECK_METHODS.includes(rule.check) ? t(`setup_check_method_${rule.check}`) : rule.check,
+      rule.field, rule.value, t(rule.severity === "warning" ? "setup_check_warning" : "setup_check_error")]
+      .filter(Boolean).join(" · ");
+  });
   const details = el("div", { class: "setup-row-details" },
-    el("p", { text: rule.description || "No description provided." }),
-    rule.source ? el("p", { text: `Source: ${rule.source}` }) : null,
-    rule.reason ? el("p", { text: `Reason: ${rule.reason}` }) : null,
-    rule.hint ? el("p", { text: `Where to look: ${rule.hint}` }) : null,
-    el("p", { class: "muted small", text: [CHECK_LABEL[rule.check], rule.field, rule.value,
-      rule.severity === "warning" ? "Warning" : "Error"].filter(Boolean).join(" · ") }),
+    rule.description ? el("p", { text: rule.description }) : translatedText("setup_rule_no_description"),
+    rule.source ? translatedText("setup_rule_source", rule.source) : null,
+    rule.reason ? translatedText("setup_rule_reason", rule.reason) : null,
+    rule.hint ? translatedText("setup_rule_hint", rule.hint) : null,
+    metadata,
     el("div", { class: "action-row" }, edit,
-      rule.enabled === false ? switchOnButton("rules", rule, rule.name || "this rule") : null,
-      deleteButton("rule", rule, rule.name || "this rule", "Delete rule")));
-  const meta = [ruleScopeName(rule), rule.enabled === false ? "Off" : ""].filter(Boolean).join(" · ");
+      rule.enabled === false ? switchOnButton("rules", rule, rule.name || rule.id) : null,
+      deleteButton("rule", rule, rule.name || rule.id, true)));
+  const meta = () => [ruleScopeName(rule), rule.enabled === false ? t("setup_off") : ""].filter(Boolean).join(" · ");
   const row = setupRow(rule.name || rule.id, meta, details, null, `rule:${rule.id}`);
   row.classList.toggle("off-item", rule.enabled === false);
   return row;
@@ -750,13 +866,17 @@ function ruleRow(rule) {
 function rulesView() {
   const rules = state.draft.rules.filter(rule => rule.status === "confirmed");
   const visible = onFirst("rules", rules.filter(rule => matchesType(ruleScope(rule))));
-  return el("div", {}, el("div", { class: "setup-list-head" }, el("h3", { text: "Confirmed rules" }),
+  const heading = el("h3");
+  bindTranslation(heading, () => { heading.textContent = t("setup_rules_confirmed"); });
+  const empty = el("p", { class: "muted" });
+  bindTranslation(empty, () => { empty.textContent = rules.length ? t("setup_rules_empty_type") : t("setup_rules_empty"); });
+  return el("div", {}, el("div", { class: "setup-list-head" }, heading,
     el("div", { class: "action-row" }, rules.length ? filterBar() : null, addButton("rules"))),
     visible.length ? el("div", { class: "setup-list" }, visible.map(ruleRow))
-      : el("p", { class: "muted", text: rules.length ? "No confirmed rules for this invoice type." : "No confirmed rules yet." }));
+      : empty);
 }
 
-const ADD_LABELS = { invoice_types: "Add invoice type", fields: "Add field", rules: "Add a rule" };
+const ADD_LABEL_KEYS = { invoice_types: "setup_add_invoice_type", fields: "setup_add_field", rules: "setup_add_rule" };
 
 function addButton(part) {
   const project = loadedProject;
@@ -765,9 +885,12 @@ function addButton(part) {
   const add = el("button", { type: "button", class: "ghost", disabled: unavailable, "data-add": part, "aria-haspopup": "dialog",
     onclick: event => {
       if (draft === state.draft && project === loadedProject && project === state.current) openAddDialog(part, event.currentTarget);
-    }, text: ADD_LABELS[part] });
-  return unavailable ? el("div", { class: "action-row" }, add,
-    el("span", { class: "muted", text: "Add an invoice type before defining its fields." })) : add;
+    } });
+  bindTranslation(add, () => { add.textContent = t(ADD_LABEL_KEYS[part]); });
+  if (!unavailable) return add;
+  const hint = el("span", { class: "muted" });
+  bindTranslation(hint, () => { hint.textContent = t("setup_add_field_requires_type"); });
+  return el("div", { class: "action-row" }, add, hint);
 }
 
 function newItem(part) {
@@ -803,26 +926,35 @@ function assignDefinitionId(item, part, existing) {
 function newItemInputs(part, item) {
   if (part === "rules") return ruleInputs(item, null);
   const field = part === "fields";
-  const name = el("label", {}, "Name", bind(item, field ? "label" : "name", el("input", { required: true, maxlength: "80" }), null));
+  const label = key => {
+    const node = el("span");
+    return bindTranslation(node, () => { node.textContent = t(key); });
+  };
+  const name = el("label", {}, label("setup_type_name"), bind(item, field ? "label" : "name", el("input", { required: true, maxlength: "80" }), null));
   if (!field) return el("div", { class: "card" }, name,
-    el("label", {}, "Budget line", bind(item, "budget_line", el("input"), null)),
-    el("label", {}, "What this invoice type is", bind(item, "description", el("textarea"), null)),
-    el("label", {}, "What to look for on these documents", bind(item, "what_to_look_for", el("textarea"), null)));
+    el("label", {}, label("setup_type_budget"), bind(item, "budget_line", el("input"), null)),
+    el("label", {}, label("setup_type_description"), bind(item, "description", el("textarea"), null)),
+    el("label", {}, label("setup_type_look_for"), bind(item, "what_to_look_for", el("textarea"), null)));
   const types = state.draft.invoice_types;
   let typeControl;
   if (types.length === 1) {
     item.type_id = types[0].id;
-    typeControl = el("span", { class: "muted", text: `Invoice type: ${types[0].name}` });
+    typeControl = el("span", { class: "muted" });
+    bindTranslation(typeControl, () => { typeControl.textContent = `${t("export_invoice_type")}: ${types[0].name}`; });
   } else {
     const select = bind(item, "type_id", el("select", {}, typeOptions(false)), null);
     if (item.type_id) select.value = item.type_id;
     item.type_id = select.value;
-    typeControl = el("label", {}, "Invoice type", select);
+    typeControl = el("label", {}, label("export_invoice_type"), select);
   }
+  const kinds = el("fieldset", { class: "choice-group" }, el("legend", {}, label("setup_field_kind")),
+    FIELD_KINDS.map(value => el("label", {},
+      el("input", { type: "radio", name: "new-field-kind", value, checked: item.kind === value, onchange: () => { item.kind = value; } }),
+      label(`setup_field_kind_${value}`))));
   return el("div", { class: "card" }, name, typeControl,
-    radioGroup("new-field-kind", "Kind of value", Object.entries(FIELD_KINDS), item.kind, value => { item.kind = value; }),
-    el("label", { class: "inline-control" }, bind(item, "required", el("input", { type: "checkbox" }), null), "Usually on every document"),
-    el("label", {}, "How to find it", bind(item, "hint", el("textarea"), null)));
+    kinds,
+    el("label", { class: "inline-control" }, bind(item, "required", el("input", { type: "checkbox" }), null), label("setup_field_required")),
+    el("label", {}, label("setup_field_hint"), bind(item, "hint", el("textarea"), null)));
 }
 
 function openAddDialog(part, trigger) {
@@ -831,9 +963,14 @@ function openAddDialog(part, trigger) {
   const expected = state.config[part];
   const item = newItem(part);
   const errorText = el("p", { class: "dialog-error", role: "alert", hidden: true });
-  const submit = el("button", { type: "submit", class: "primary", text: "Add" });
-  const form = el("form", {}, el("h2", { id: "add-item-title", text: ADD_LABELS[part] }), newItemInputs(part, item),
-    errorText, el("div", { class: "row-end" }, button("Cancel", () => dialog.close()), submit));
+  const submit = el("button", { type: "submit", class: "primary" });
+  bindTranslation(submit, () => { submit.textContent = t("setup_add_action"); });
+  const title = el("h2", { id: "add-item-title" });
+  bindTranslation(title, () => { title.textContent = t(ADD_LABEL_KEYS[part]); });
+  const cancel = button("", () => dialog.close());
+  bindTranslation(cancel, () => { cancel.textContent = t("cancel"); });
+  const form = el("form", {}, title, newItemInputs(part, item),
+    errorText, el("div", { class: "row-end" }, cancel, submit));
   const dialog = el("dialog", { class: "wide add-item-dialog", "aria-labelledby": "add-item-title" }, form);
   dialog.addEventListener("cancel", event => { if (submit.disabled) event.preventDefault(); });
   dialog.addEventListener("close", () => {
@@ -866,7 +1003,7 @@ function openAddDialog(part, trigger) {
         draft[part].unshift(clone(item));
         if (part === "fields") state.typeFilter = item.type_id;
         renderSetup();
-        notify(part === "rules" ? "Rule added to the Inbox." : part === "fields" ? "Field added." : "Invoice type added.");
+        notify(() => part === "rules" ? t("setup_added_rule") : part === "fields" ? t("setup_added_field") : t("setup_added_type"));
       }
       dialog.close();
     } catch (error) {
@@ -885,19 +1022,29 @@ function openAddDialog(part, trigger) {
 
 function typesView() {
   const types = onFirst("invoice_types", [...state.draft.invoice_types].sort((a, b) => compareLabels(a.name, b.name)));
-  const cards = types.map((t) => el("div", { class: `card${isOff("invoice_types", t) ? " off-item" : ""}` },
-    itemHead("invoice_types", "invoice_type", t, t.name || "this invoice type", el("span", { class: "muted small", text: t.id })),
+  const label = key => {
+    const node = el("span");
+    return bindTranslation(node, () => { node.textContent = t(key); });
+  };
+  const cards = types.map((item) => el("div", { class: `card${isOff("invoice_types", item) ? " off-item" : ""}` },
+    itemHead("invoice_types", "invoice_type", item, item.name || t("setup_this_invoice_type"), el("span", { class: "muted small", text: item.id })),
     el("div", { class: "grid2" },
-      el("label", {}, "Name", bind(t, "name", el("input", { value: t.name || "" }))),
-      el("label", {}, "Budget line", bind(t, "budget_line", el("input", { value: t.budget_line || "" })))),
-    el("label", {}, "What this invoice type is (used to recognise it)", bind(t, "description", el("textarea", { value: t.description || "" }))),
-    el("label", {}, "What to look for on these documents", bind(t, "what_to_look_for", el("textarea", { value: t.what_to_look_for || "", rows: 5 }))),
-    el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(t, "enabled", el("input", { type: "checkbox", checked: t.enabled !== false })), "In use")));
-  return el("div", {}, saveBar("invoice_types"), addButton("invoice_types"), el("p", { class: "small muted", text: "These descriptions tell the assistant how to recognise each invoice type and what to look for. Edit them in your own words." }),
+      el("label", {}, label("setup_type_name"), bind(item, "name", el("input", { value: item.name || "" }))),
+      el("label", {}, label("setup_type_budget"), bind(item, "budget_line", el("input", { value: item.budget_line || "" })))),
+    el("label", {}, label("setup_type_description"), bind(item, "description", el("textarea", { value: item.description || "" }))),
+    el("label", {}, label("setup_type_look_for"), bind(item, "what_to_look_for", el("textarea", { value: item.what_to_look_for || "", rows: 5 }))),
+    el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(item, "enabled", el("input", { type: "checkbox", checked: item.enabled !== false })), label("setup_type_enabled"))));
+  const help = el("p", { class: "small muted" });
+  bindTranslation(help, () => { help.textContent = t("setup_type_help"); });
+  return el("div", {}, saveBar("invoice_types"), addButton("invoice_types"), help,
     el("div", { class: "cards" }, cards));
 }
 
 function fieldsView() {
+  const label = (key, params = {}) => {
+    const node = el("span");
+    return bindTranslation(node, () => { node.textContent = t(key, params); });
+  };
   const fields = onFirst("fields", state.draft.fields.filter((f) => !state.typeFilter || f.type_id === state.typeFilter));
   const selects = [];
   const warning = el("p", { class: "small warning-text", role: "status" });
@@ -909,41 +1056,44 @@ function fieldsView() {
       const used = state.draft.fields.filter(f => f.type_id === typeId && f.export_key).map(f => f.export_key);
       const twice = [...new Set(used.filter((key, i) => used.indexOf(key) !== i))];
       const typeName = state.draft.invoice_types.find(t => t.id === typeId)?.name || typeId;
-      for (const key of twice) problems.push(`${typeName}: two fields are used in export as "${exportKeyLabel(key)}". Choose one before saving.`);
+      for (const key of twice) problems.push(t("setup_duplicate_export", { type: typeName, column: exportKeyLabel(key) }));
     }
     warning.textContent = problems.join(" ");
     warning.hidden = !problems.length;
   };
   const cards = fields.map((f) => {
     const selected = f.kind || "text";
-    const summary = el("summary", { text: `Kind of value: ${FIELD_KINDS[selected] || selected}` });
-    const kind = radioGroup(`field-kind-${f.id}`, "Kind of value", Object.entries(FIELD_KINDS), selected, value => {
-      f.kind = value;
-      summary.textContent = `Kind of value: ${FIELD_KINDS[value]}`;
-      markDirty();
-    });
+    const kindLabel = value => FIELD_KINDS.includes(value) ? t(`setup_field_kind_${value}`) : value;
+    const summary = el("summary");
+    bindTranslation(summary, () => { summary.textContent = t("setup_field_kind_summary", { kind: kindLabel(f.kind || "text") }); });
+    const kind = el("fieldset", { class: "choice-group" }, el("legend", {}, label("setup_field_kind")),
+      FIELD_KINDS.map(value => el("label", {},
+        el("input", { type: "radio", name: `field-kind-${f.id}`, value, checked: selected === value,
+          onchange: () => { f.kind = value; summary.textContent = t("setup_field_kind_summary", { kind: kindLabel(value) }); markDirty(); } }),
+        label(`setup_field_kind_${value}`))));
     const exportAs = el("select", { "data-type": f.type_id, "data-field": f.id, onchange: (e) => { f.export_key = e.target.value; markDirty(); refreshExport(); } },
-      el("option", { value: "", text: "Not used in export" }),
+      el("option", { value: "", "data-i18n": "setup_field_not_exported", text: t("setup_field_not_exported") }),
       (state.config.export_keys || []).map(k => el("option", { value: k.key, text: k.label })));
+    bindTranslation(exportAs, () => { exportAs.options[0].textContent = t("setup_field_not_exported"); });
     selects.push(exportAs);
     return el("div", { class: `card${isOff("fields", f) ? " off-item" : ""}` },
-      itemHead("fields", "field", f, f.label || f.name || "this field", el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
+      itemHead("fields", "field", f, f.label || f.name || t("setup_this_field"), el("span", { class: "muted small", text: `${f.type_id} · ${f.name}` })),
       el("div", { class: "grid2" },
-        el("label", {}, "Label", bind(f, "label", el("input", { value: f.label || "" }))),
+        el("label", {}, label("setup_field_label"), bind(f, "label", el("input", { value: f.label || "" }))),
         Object.assign(rememberedDetails(`field:${f.id}`, summary, kind), { className: "field-kind" }),
-        el("label", {}, "Use in export as", exportAs),
-        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), "Usually on every document"),
-        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "enabled", el("input", { type: "checkbox", checked: f.enabled !== false })), "In use")),
-      el("label", {}, "How to find it", bind(f, "hint", el("textarea", { id: `hint-${f.id}`, value: f.hint || "" }))));
+        el("label", {}, label("setup_field_export"), exportAs),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "required", el("input", { type: "checkbox", checked: f.required })), label("setup_field_required")),
+        el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(f, "enabled", el("input", { type: "checkbox", checked: f.enabled !== false })), label("setup_field_enabled"))),
+      el("label", {}, label("setup_field_hint"), bind(f, "hint", el("textarea", { id: `hint-${f.id}`, value: f.hint || "" }))));
   });
-  refreshExport();
+  bindTranslation(warning, refreshExport);
   return el("div", {},
     el("div", { class: "fields-toolbar" },
       el("div", { class: "fields-toolbar-controls" }, addButton("fields"), filterBar()),
       saveBar("fields")),
-    el("p", { class: "small muted", text: "The values the assistant reads from each invoice type. A field that is not in use is not read, checked or exported; values already saved come back when you switch it on again." }),
+    el("p", { class: "small muted" }, label("setup_field_help")),
     standardFieldsNote(), warning,
-    el("div", { class: "cards" }, cards.length ? cards : el("p", { class: "muted", text: "No fields for this type." })));
+    el("div", { class: "cards" }, cards.length ? cards : el("p", { class: "muted" }, label("setup_field_empty"))));
 }
 
 function standardFieldsNote() {
@@ -959,81 +1109,187 @@ function standardFieldsNote() {
       required: false, hint: field.hint });
     markDirty(); renderSetup();
   };
-  return el("div", { class: "card" },
-    el("p", { class: "small", text: `Every invoice type also has: ${standard.map(f => f.label).join(", ")}. The assistant reads them on each check.` }),
-    missing.length ? el("div", { class: "action-row small" }, missing.map(f => el("button", { type: "button", class: "ghost",
-      "aria-label": `Customize ${f.label} for this type`, onclick: () => customize(f) }, `Customize ${f.label} for this type`)))
-      : typeId ? null : el("p", { class: "small muted", text: "Choose an invoice type above to customize them for that type." }));
+  const note = el("p", { class: "small" });
+  bindTranslation(note, () => { note.textContent = t("setup_field_standard", { fields: standard.map(f => f.label).join(", ") }); });
+  const controls = missing.map(f => {
+    const control = el("button", { type: "button", class: "ghost", onclick: () => customize(f) });
+    bindTranslation(control, () => { control.textContent = t("setup_field_customize", { field: f.label }); });
+    return control;
+  });
+  const choose = el("p", { class: "small muted" });
+  bindTranslation(choose, () => { choose.textContent = t("setup_field_choose_type"); });
+  return el("div", { class: "card" }, note,
+    missing.length ? el("div", { class: "action-row small" }, controls) : typeId ? null : choose);
 }
 
 function tipLabel(tip) {
   const text = String(tip.text || "").trim().replace(/\s+/g, " ");
-  return text.length > 50 ? `Tip: ${text.slice(0, 47)}…` : `Tip: ${text || tip.id}`;
+  return text.length > 50 ? `${t("setup_tip_label")}: ${text.slice(0, 47)}…` : `${t("setup_tip_label")}: ${text || tip.id}`;
 }
 
 function learningsView() {
-  const items = onFirst("learnings", state.draft.learnings).map((l) => el("div", { class: `card${isOff("learnings", l) ? " off-item" : ""}` },
-    itemHead("learnings", "tip", l, tipLabel(l), el("span", { class: "muted small", text: `${l.id} · from ${l.source_invoice || "manual"} · ${when(l.created)}` })),
-    el("label", {}, "Tip", bind(l, "text", el("textarea", { value: l.text || "" }))),
-    el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(l, "active", el("input", { type: "checkbox", checked: l.active !== false })), "In use")));
+  const label = (key, tag = "span", attrs = {}) => {
+    const node = el(tag, attrs);
+    return bindTranslation(node, () => { node.textContent = t(key); });
+  };
+  const items = onFirst("learnings", state.draft.learnings).map((l) => {
+    const source = el("span", { class: "muted small" });
+    bindTranslation(source, () => { source.textContent = t("setup_tip_source", { id: l.id, source: l.source_invoice || t("setup_tip_manual"), date: when(l.created) }); });
+    return el("div", { class: `card${isOff("learnings", l) ? " off-item" : ""}` },
+    itemHead("learnings", "tip", l, tipLabel(l), source),
+    el("label", {}, label("setup_tip_label"), bind(l, "text", el("textarea", { value: l.text || "" }))),
+    el("label", { style: "display:flex;gap:6px;align-items:center;color:var(--ink)" }, bind(l, "active", el("input", { type: "checkbox", checked: l.active !== false })), label("setup_tip_active")));
+  });
   const project = loadedProject;
-  const request = promptButton("Copy improvement request",
-    `Suggest improvements to field, invoice type, or rule descriptions in project "${project}" using confirmed reviews and saved project tips. Propose changes for my review in the Inbox. If there is not enough evidence, say so.`);
+  const request = promptButton(t("setup_tip_request"),
+    () => t("chat_improvements", { project }), "handoff_improvements");
+  bindTranslation(request, () => { request.textContent = t("setup_tip_request"); });
   return el("div", {}, saveBar("learnings"),
     el("div", { class: "action-row" }, request),
-    el("p", { class: "small muted", text: "Confirm invoice reviews before asking for suggestions. The assistant also uses saved project tips." }),
-    el("p", { class: "small muted", text: "Tips saved with reviews. The assistant follows the tips that are in use. Delete or switch off any that cause problems." }),
-    el("div", { class: "cards" }, items.length ? items : el("p", { class: "muted", text: "No tips yet. Add one when you confirm a review." })));
+    label("setup_tip_request_help", "p", { class: "small muted" }),
+    label("setup_tip_help", "p", { class: "small muted" }),
+    el("div", { class: "cards" }, items.length ? items : label("setup_tip_empty", "p", { class: "muted" })));
+}
+
+function requestSetupChanges(project) {
+  const title = el("h2", { id: "change-request-title" });
+  const instructions = el("p");
+  const textLabel = el("span");
+  const request = el("textarea", { rows: 5 });
+  const fileLabel = el("span");
+  const picker = el("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true });
+  const privacy = el("p", { class: "small muted" });
+  const results = el("div", { role: "status", "aria-live": "polite" });
+  const uploaded = [];
+  let pending = [];
+  let busy = false;
+  picker.addEventListener("change", () => { pending = [...picker.files]; });
+  const close = button("", async () => {
+    if (busy) return;
+    if ((request.value.trim() || pending.length) && !(await askConfirm(() => t("change_request_discard")))) return;
+    dialog.close();
+  });
+  const copy = button("", async () => {
+    const text = request.value.trim();
+    if (!text) { notify(() => t("change_request_need_text"), true); request.focus(); return; }
+    if (busy || project !== state.current || project !== loadedProject) return;
+    busy = true;
+    close.disabled = true;
+    copy.disabled = true;
+    picker.disabled = true;
+    try {
+      const outcomes = await uploadFiles(pending, "/api/guidelines/upload", project);
+      if (project !== state.current || project !== loadedProject) return;
+      const newFiles = outcomes.filter(item => !item.error).map(item => item.storedFile);
+      uploaded.push(...newFiles);
+      if (newFiles.length) {
+        state.config.guidelines = [...new Set([...(state.config.guidelines || []), ...newFiles])];
+        state.draft.guidelines = [...state.config.guidelines];
+        document.querySelector("#setup-body .guidelines")?.replaceWith(guidelinesView());
+        await refreshRuleDetection(project);
+      }
+      pending = outcomes.filter(item => item.error).map(item => item.file);
+      picker.value = "";
+      results.replaceChildren(...outcomes.map(item => {
+        const row = el("p");
+        return bindTranslation(row, () => { row.textContent = `${item.file.name} — ${item.error ? translateMessage(item.error) : t(`document_${item.analysis}`)}`; });
+      }));
+      if (pending.length) { notify(() => t("change_request_upload_failed"), true); return; }
+      const prompt = t("change_request_prompt", { project, request: JSON.stringify(text), files: JSON.stringify(uploaded) });
+      await copyProposalRequest(project, prompt);
+    } catch (error) {
+      notify(() => error.translation ? error.translation() : error.message, true);
+    } finally {
+      busy = false;
+      close.disabled = false;
+      copy.disabled = false;
+      picker.disabled = false;
+    }
+  }, "primary");
+  const dialog = el("dialog", { class: "wide", "aria-labelledby": "change-request-title" }, title, instructions,
+    el("label", {}, textLabel, request), el("label", {}, fileLabel, picker), privacy, results,
+    el("div", { class: "row-end" }, close, copy));
+  for (const [node, key] of [[title, "change_request_title"], [instructions, "change_request_help"],
+    [textLabel, "change_request_text"], [fileLabel, "change_request_files"], [privacy, "change_request_privacy"],
+    [close, "close"], [copy, "change_request_copy"]]) {
+    bindTranslation(node, () => { node.textContent = t(key); });
+  }
+  dialog.addEventListener("cancel", event => { event.preventDefault(); close.click(); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  request.focus();
 }
 
 function projectView() {
   const p = state.draft.project;
+  const label = (key, tag = "span", attrs = {}) => {
+    const node = el(tag, attrs);
+    return bindTranslation(node, () => { node.textContent = t(key); });
+  };
   const rateLine = el("p", { id: "exchange-rate-line", class: "small", "aria-live": "polite" });
   const showRate = () => {
     const rate = String(p.exchange_rate ?? "").trim().replace(".", ",");
-    rateLine.textContent = rate ? `1 ${(p.reporting_currency || "EUR").toUpperCase()} = ${rate} ${p.currency || "local currency"}` : "No exchange rate set yet: amounts in euros stay empty.";
+    rateLine.textContent = rate ? `1 ${(p.reporting_currency || "EUR").toUpperCase()} = ${rate} ${p.currency || t("setup_project_local_fallback")}` : t("setup_project_rate_empty");
   };
   const live = (input) => { input.addEventListener("input", showRate); return input; };
-  showRate();
+  bindTranslation(rateLine, showRate);
   return el("div", {}, saveBar("project"), el("div", { class: "card" },
-    el("label", {}, "Project name", bind(p, "name", el("input", { value: p.name || "" }))),
-    el("label", {}, "Funder", bind(p, "funder", el("input", { value: p.funder || "" }))),
+    el("label", {}, label("setup_project_name"), bind(p, "name", el("input", { value: p.name || "" }))),
+    el("label", {}, label("setup_project_funder"), bind(p, "funder", el("input", { value: p.funder || "" }))),
     el("div", { class: "grid2" },
-      el("label", {}, "Project start", bind(p, "period_start", el("input", { type: "date", value: p.period_start || "" }))),
-      el("label", {}, "Project end", bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" })))),
-    el("fieldset", {}, el("legend", { text: "Currencies" }),
+      el("label", {}, label("setup_project_start"), bind(p, "period_start", el("input", { type: "date", value: p.period_start || "" }))),
+      el("label", {}, label("setup_project_end"), bind(p, "period_end", el("input", { type: "date", value: p.period_end || "" })))),
+    el("fieldset", {}, label("setup_project_currencies", "legend"),
       el("div", { class: "grid2" },
-        el("label", {}, "Local currency (on the invoices)", live(bind(p, "currency", el("input", { value: p.currency || "" })))),
-        el("label", {}, "Reporting currency", live(bind(p, "reporting_currency", el("input", { value: p.reporting_currency || "", maxlength: "3", placeholder: "EUR" })))),
+        el("label", {}, label("setup_project_local_currency"), live(bind(p, "currency", el("input", { value: p.currency || "" })))),
+        el("label", {}, label("setup_project_reporting_currency"), live(bind(p, "reporting_currency", el("input", { value: p.reporting_currency || "", maxlength: "3", placeholder: "EUR" })))),
         el("div", { class: "field-with-hint" },
-          el("label", {}, "Exchange rate",
+          el("label", {}, label("setup_project_exchange_rate"),
             live(bind(p, "exchange_rate", el("input", { value: String(p.exchange_rate ?? "").replace(".", ","), inputmode: "decimal",
               "aria-describedby": "exchange-rate-hint exchange-rate-line" })))),
-          el("span", { id: "exchange-rate-hint", class: "small muted", text: "How many units of the local currency make 1 euro, from your own exchange-rate file. Example: 655,957" }))),
+          label("setup_project_rate_help", "span", { id: "exchange-rate-hint", class: "small muted" }))),
       rateLine),
-    (state.config.pending_changes || []).some(c => c.kind === "project") ? el("p", { class: "small muted", text: "The assistant proposed changes to these details. Review them in the Inbox." }) : null,
-    el("label", {}, "Project information",
+    (state.config.pending_changes || []).some(c => c.kind === "project") ? label("setup_project_pending", "p", { class: "small muted" }) : null,
+    el("label", {}, label("setup_project_information"),
       bind(p, "notes", el("textarea", { value: p.notes || "", rows: 6, "aria-describedby": "project-notes-hint" }))),
-    el("p", { id: "project-notes-hint", class: "small muted", text: "Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on." }),
-  ), guidelinesView());
+    label("setup_project_information_help", "p", { id: "project-notes-hint", class: "small muted" }),
+  ), guidelinesView(), (() => {
+    const action = button(t("change_request_open"), () => requestSetupChanges(loadedProject));
+    bindTranslation(action, () => { action.textContent = t("change_request_open"); });
+    return el("div", { class: "action-row" }, action);
+  })());
 }
 
 // ---------- proposals ----------
 function changeText(value) {
-  if (value === null || value === undefined || value === "") return "(empty)";
+  if (value === null || value === undefined || value === "") return t("setup_proposal_empty");
   return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+function proposalFieldLabel(key) {
+  const keys = { period_start: "setup_project_start", period_end: "setup_project_end", currency: "setup_project_local_currency",
+    exchange_rate: "setup_project_exchange_rate", reporting_currency: "setup_project_reporting_currency", notes: "setup_project_information" };
+  return keys[key] ? t(keys[key]) : key.replaceAll("_", " ");
 }
 
 function proposedInput(change, key, original) {
   const current = change.after[key];
-  const label = `Proposed ${PROJECT_LABEL[key] || key.replaceAll("_", " ")}`;
+  const label = el("span");
+  bindTranslation(label, () => { label.textContent = t("setup_proposal_proposed", { field: proposalFieldLabel(key) }); });
   if (key === "required" && typeof original === "boolean") {
     return el("label", { class: "inline-control" }, bind(change.after, key, el("input", { type: "checkbox", checked: current }), inboxEdited), label);
   }
-  const choices = key === "kind" ? Object.entries(FIELD_KINDS) : key === "severity" ? SEVERITIES : null;
+  const choices = key === "kind" ? FIELD_KINDS.map(value => [value]) : key === "severity" ? [["error"], ["warning"]] : null;
   let input;
   if (choices) {
-    input = el("select", {}, choices.map(([v, t]) => el("option", { value: v, text: t })));
+    input = el("select", {}, choices.map(([value]) => {
+      const option = el("option", { value });
+      bindTranslation(option, () => {
+        option.textContent = t(key === "kind" ? `setup_field_kind_${value}` : value === "error" ? "setup_check_error" : "setup_check_warning");
+      });
+      return option;
+    }));
     input.value = current;
   } else {
     const value = current !== null && typeof current === "object" ? JSON.stringify(current) : current ?? "";
@@ -1042,53 +1298,71 @@ function proposedInput(change, key, original) {
   return el("label", {}, label, bind(change.after, key, input, inboxEdited));
 }
 
-function plural(count, word) { return `${count} ${word}${count === 1 ? "" : "s"}`; }
-
 function correctionLine(item) {
-  const empty = value => value === null || value === undefined || value === "" ? "nothing" : value;
+  const empty = value => value === null || value === undefined || value === "" ? t("setup_basis_nothing") : value;
   if (item.rule_id) {
-    const outcome = value => value ? String(value).replaceAll("_", " ") : "no outcome";
-    return `${item.rule || item.rule_id}: assistant said ${outcome(item.assistant_outcome)}, reviewer chose ${outcome(item.reviewer_outcome)}`
-      + (item.reviewer_reason ? `. Reason: ${item.reviewer_reason}` : "") + ` (${item.invoice})`;
+    const outcome = value => value ? String(value).replaceAll("_", " ") : t("setup_basis_no_outcome");
+    const reason = item.reviewer_reason ? t("setup_basis_reason", { reason: item.reviewer_reason }) : "";
+    return t("setup_basis_rule_correction", { rule: item.rule || item.rule_id,
+      assistant: outcome(item.assistant_outcome), reviewer: outcome(item.reviewer_outcome), reason, invoice: item.invoice });
   }
-  return `${item.field || item.field_id}: assistant read ${empty(item.assistant_read)}, reviewer entered ${empty(item.reviewer)} (${item.invoice})`;
+  return t("setup_basis_field_correction", { field: item.field || item.field_id,
+    assistant: empty(item.assistant_read), reviewer: empty(item.reviewer), invoice: item.invoice });
 }
 
 function basisDetails(change) {
   const basis = change.basis;
   if (!basis) {
-    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+    return change.evidence?.length ? translatedText("p", "setup_based_on", { evidence: change.evidence.join(", ") }) : null;
   }
   const corrections = basis.corrections || [];
   const tips = basis.learnings || [];
   if (!corrections.length && !tips.length) {
-    return change.evidence?.length ? el("p", { class: "muted small", text: `Based on: ${change.evidence.join(", ")}` }) : null;
+    return change.evidence?.length ? translatedText("p", "setup_based_on", { evidence: change.evidence.join(", ") }) : null;
   }
   const invoices = new Set(corrections.map(item => item.invoice)).size;
   const about = corrections.filter(item => item.about_target);
   const others = corrections.filter(item => !item.about_target);
-  const scope = change.kind === "project" || !corrections.length ? "" : `, ${about.length} about this item`;
-  const parts = [corrections.length ? `${plural(corrections.length, "correction")} on ${plural(invoices, "reviewed invoice")}${scope}` : null,
-    tips.length ? plural(tips.length, "tip") : null].filter(Boolean);
-  const list = items => el("ul", { class: "small" }, items.map(item => el("li", { text: correctionLine(item) })));
-  return el("details", { class: "basis" },
-    el("summary", { class: "muted small", text: `Based on ${parts.join(" and ")}, as they were when this was suggested` }),
-    about.length ? el("p", { class: "muted small", text: "About this item:" }) : null,
+  const summary = el("summary", { class: "muted small" });
+  bindTranslation(summary, () => {
+    const scope = change.kind === "project" || !corrections.length ? "" : t("setup_basis_scope", { count: about.length });
+    const parts = [corrections.length ? t("setup_basis_corrections", { count: corrections.length, invoices, scope }) : null,
+      tips.length ? t("setup_basis_tips_count", { count: tips.length }) : null].filter(Boolean);
+    summary.textContent = t("setup_basis_summary", { parts: parts.join(t("setup_basis_and")) });
+  });
+  const list = items => el("ul", { class: "small" }, items.map(item => {
+    const row = el("li");
+    return bindTranslation(row, () => { row.textContent = correctionLine(item); });
+  }));
+  return el("details", { class: "basis" }, summary,
+    about.length ? translatedText("p", "setup_basis_about") : null,
     about.length ? list(about) : null,
-    others.length && about.length ? el("p", { class: "muted small", text: "Other corrections on the same invoices:" }) : null,
+    others.length && about.length ? translatedText("p", "setup_basis_other") : null,
     others.length ? list(others) : null,
-    tips.length ? el("p", { class: "muted small", text: "Tips at the time:" }) : null,
+    tips.length ? translatedText("p", "setup_basis_tips") : null,
     tips.length ? el("ul", { class: "small" }, tips.map(tip => el("li", { text: tip.text }))) : null);
+}
+
+function translatedText(tag, key, values = {}) {
+  const node = el(tag, { class: "muted small" });
+  bindTranslation(node, () => { node.textContent = t(key, values); });
+  return node;
 }
 
 function changeRow(change) {
   const original = state.config.pending_changes.find(row => row.id === change.id);
   const details = el("div", { class: "setup-row-details" }, el("p", { text: change.reason }),
     el("div", { class: "diff card" }, Object.keys(change.after).map(key => el("div", {},
-      el("div", { class: "before", text: `Current ${PROJECT_LABEL[key] || key.replaceAll("_", " ")}: ${changeText(change.before[key])}` }),
+      currentProposal(change, key),
       proposedInput(change, key, original.after[key])))),
     basisDetails(change), rowError("change", change.id));
-  return setupRow(change.target_name || change.target, change.kind === "project" ? "Change to project details" : `Change to ${change.kind.replace("_", " ")}`, details, decisionButtons(change, "change"), entryKey("change", change.id));
+  return setupRow(change.target_name || change.target, () => change.kind === "project" ? t("setup_inbox_change_project") : t("setup_inbox_change_kind", { kind: t(`setup_inbox_kind_${change.kind}`) }), details, decisionButtons(change, "change"), entryKey("change", change.id));
+}
+
+function currentProposal(change, key) {
+  const node = el("div", { class: "before" });
+  bindTranslation(node, () => { node.textContent = t("setup_proposal_current", { field: proposalFieldLabel(key), value: changeText(change.before[key]) }); });
+  return node;
 }
 
 function changeType(change) {
@@ -1104,9 +1378,14 @@ function inboxView() {
   const rules = state.draft.rules.filter(rule => visible.has(rule.id));
   const entries = [...rules.map(item => ({ kind: "rule", item })), ...changes.map(item => ({ kind: "change", item }))];
   const count = pendingCount();
-  return el("div", {}, el("div", { class: "setup-list-head" }, el("h3", { text: "Awaiting review" }),
-    el("div", { class: "action-row" }, count ? filterBar() : null, entries.length ? button(`Confirm all (${entries.length})`,
-      e => decideInbox(entries, true, true, e.currentTarget), "primary") : null)),
+  const heading = el("h3");
+  bindTranslation(heading, () => { heading.textContent = t("setup_inbox_heading"); });
+  const confirm = entries.length ? button("", e => decideInbox(entries, true, true, e.currentTarget), "primary") : null;
+  if (confirm) bindTranslation(confirm, () => { confirm.textContent = t("setup_inbox_confirm_all", { count: entries.length }); });
+  const empty = el("p", { class: "muted" });
+  bindTranslation(empty, () => { empty.textContent = t(count ? "setup_inbox_empty_type" : "setup_inbox_empty"); });
+  return el("div", {}, el("div", { class: "setup-list-head" }, heading,
+    el("div", { class: "action-row" }, count ? filterBar() : null, confirm)),
     changes.length || rules.length ? el("div", { class: "setup-list" }, ...changes.map(changeRow), ...rules.map(ruleRow))
-      : el("p", { class: "muted", text: count ? "Nothing to review for this invoice type." : "You're all caught up." }));
+      : empty);
 }

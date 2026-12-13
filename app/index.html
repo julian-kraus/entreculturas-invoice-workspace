@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
 <head>
 <meta charset="utf-8">
+<!-- SESSION_TOKEN -->
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Impendo Invoice Workspace</title>
 <link rel="stylesheet" href="/app.css">
@@ -10,83 +11,101 @@
 <header class="topbar">
   <h1 class="brand">Impendo Invoice Workspace</h1>
   <div class="project-controls">
-    <label class="project-pick">Project
-      <span class="project-select-wrap"><select id="project-select" aria-label="Selected project"></select></span>
+    <label class="language-pick"><span data-i18n="language">Language</span> <select id="language-select"><option value="es" data-i18n="spanish">Spanish</option><option value="en" data-i18n="english">English</option></select></label>
+    <label class="project-pick"><span data-i18n="project">Project</span>
+      <span class="project-select-wrap"><select id="project-select" aria-label="Selected project" data-i18n-attr="aria-label:selected_project"></select></span>
     </label>
-    <button type="button" class="ghost" id="new-project-btn">New project</button>
+    <button type="button" class="ghost" id="new-project-btn" data-i18n="new_project">New project</button>
   </div>
 </header>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-text">
   <p id="confirm-text"></p>
   <div class="row-end">
-    <button type="button" class="ghost" id="confirm-no">Stay</button>
-    <button type="button" class="primary" id="confirm-yes">Leave without saving</button>
+    <button type="button" class="ghost" id="confirm-no" data-i18n="stay">Stay</button>
+    <button type="button" class="primary" id="confirm-yes" data-i18n="leave">Leave without saving</button>
   </div>
 </dialog>
 
 <dialog id="new-project-dialog" aria-labelledby="new-project-title">
   <form method="dialog" id="new-project-form">
-    <h2 id="new-project-title">New project</h2>
+    <h2 id="new-project-title" data-i18n="new_project">New project</h2>
+    <label class="language-pick"><span data-i18n="language">Language</span> <select data-language-select><option value="es" data-i18n="spanish">Spanish</option><option value="en" data-i18n="english">English</option></select></label>
+    <div class="welcome" data-welcome hidden>
+  <h3 data-i18n="welcome_title">Welcome to the invoice workspace</h3>
+  <p data-i18n="welcome_description">Use this page to add files and review results. Use the project chat to ask your assistant to propose rules or check invoices. Copying a request does not start the assistant.</p>
+  <p data-i18n="welcome_caution">Review the assistant's work against the original documents before confirming or sharing it.</p>
+  <div class="row"><button type="button" class="ghost" data-welcome-help data-i18n="welcome_read_guide">Read the guide</button><button type="button" class="primary" data-welcome-dismiss data-i18n="welcome_dismiss">Got it</button></div>
+</div>
     <div id="new-project-inputs">
-    <label>Name <input id="new-project-name" required></label>
-    <label>Project information (optional)
+    <label><span data-i18n="name">Name</span> <input id="new-project-name" required></label>
+    <label><span data-i18n="project_info">Project information (optional)</span>
       <textarea id="new-project-notes" rows="5" aria-describedby="new-project-notes-hint"></textarea>
     </label>
-    <p class="small muted" id="new-project-notes-hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file, what you write here replaces the project information in the file.</p>
+    <p class="small muted" id="new-project-notes-hint" data-i18n="project_info_hint">Start and end dates, exchange rate agreed with the funder, partner names, budget details: anything the rules depend on. When you import a setup file, what you write here replaces the project information in the file.</p>
     <fieldset class="starting-setup">
-      <legend>Starting setup</legend>
+      <legend data-i18n="starting_setup">Starting setup</legend>
       <label><input type="radio" name="starting-setup" value="standard" checked>
-        <span><b>Standard invoice fields</b><small>Start with five common fields and no rules.</small></span>
+        <span><b data-i18n="standard_fields">Standard invoice fields</b><small data-i18n="standard_hint">Start with five common fields and no rules.</small></span>
       </label>
       <label id="copy-project-choice" hidden><input type="radio" name="starting-setup" value="copy">
-        <span><b>Copy an existing project</b><small>Use its current types, fields and rules. Confirmed rules become proposed.</small></span>
+        <span><b data-i18n="copy_project">Copy an existing project</b><small data-i18n="copy_hint">Use its current types, fields and rules. Confirmed rules become proposed.</small></span>
       </label>
-      <label id="copy-project-label" hidden>Project to copy
-        <select id="new-project-copy" aria-label="Project to copy"></select>
+      <label id="copy-project-label" hidden><span data-i18n="project_to_copy">Project to copy</span>
+        <select id="new-project-copy" aria-label="Project to copy" data-i18n-attr="aria-label:project_to_copy"></select>
       </label>
       <label><input type="radio" name="starting-setup" value="import">
-        <span><b>Import a setup file</b><small>Use a setup shared by a colleague.</small></span>
+        <span><b data-i18n="import_setup">Import a setup file</b><small data-i18n="import_hint">Use a setup shared by a colleague.</small></span>
       </label>
-      <label id="import-project-label" hidden>Setup file
+      <label id="import-project-label" hidden><span data-i18n="setup_file">Setup file</span>
         <input type="file" id="new-project-file" accept=".json">
       </label>
     </fieldset>
-    <label>Funder guidelines
-      <input type="file" id="new-project-guidelines" accept=".pdf,.txt,.md" multiple required>
-      <small>Readable guideline text, invoice types, fields and existing rules are sent to Codex using your signed-in plan to detect proposed rules.</small>
-    </label>
+    <div class="project-document-drop" id="new-project-drop">
+      <label><span data-i18n="project_documents">Project documents</span>
+        <input type="file" id="new-project-guidelines" accept=".pdf,.txt,.md" multiple>
+      </label>
+      <p class="small muted" data-i18n="project_documents_hint">Choose or drop PDF, TXT or Markdown files here. Readable documents are sent to Codex only if you start rule detection.</p>
+      <p id="new-project-file-list" aria-live="polite"></p>
+    </div>
     </div>
     <div id="new-project-result" hidden aria-live="polite"></div>
     <div class="row-end">
-      <button type="button" class="ghost" id="new-project-cancel">Cancel</button>
-      <button type="submit" class="primary">Create</button>
-      <button type="button" class="primary" id="new-project-propose" hidden>Copy rule proposal request</button>
+      <button type="button" class="ghost" id="new-project-cancel" data-i18n="cancel">Cancel</button>
+      <button type="submit" class="primary" data-i18n="create">Create</button>
+      <button type="button" class="primary" id="new-project-propose" hidden data-i18n="copy_proposal">Copy rule proposal request</button>
     </div>
   </form>
 </dialog>
 
-<nav class="tabs" aria-label="Main navigation">
-  <button type="button" id="tab-invoices" aria-current="page" aria-controls="panel-invoices" data-tab="invoices">Invoices</button>
-  <button type="button" id="tab-setup" aria-controls="panel-setup" data-tab="setup">Project setup</button>
-  <button type="button" id="tab-settings" aria-controls="panel-settings" data-tab="settings">Settings</button>
-  <button type="button" id="tab-help" aria-controls="panel-help" data-tab="help">Help</button>
+<nav class="tabs" aria-label="Main navigation" data-i18n-attr="aria-label:navigation">
+  <button type="button" id="tab-invoices" aria-current="page" aria-controls="panel-invoices" data-tab="invoices" data-i18n="invoices">Invoices</button>
+  <button type="button" id="tab-export" aria-controls="panel-export" data-tab="export" data-i18n="export">Export</button>
+  <button type="button" id="tab-setup" aria-controls="panel-setup" data-tab="setup" data-i18n="setup">Project setup</button>
+  <button type="button" id="tab-settings" aria-controls="panel-settings" data-tab="settings" data-i18n="settings">Settings</button>
+  <button type="button" id="tab-help" aria-controls="panel-help" data-tab="help" data-i18n="help">Help</button>
 </nav>
 <main>
+  <div class="welcome" data-welcome hidden>
+  <h3 data-i18n="welcome_title">Welcome to the invoice workspace</h3>
+  <p data-i18n="welcome_description">Use this page to add files and review results. Use the project chat to ask your assistant to propose rules or check invoices. Copying a request does not start the assistant.</p>
+  <p data-i18n="welcome_caution">Review the assistant's work against the original documents before confirming or sharing it.</p>
+  <div class="row"><button type="button" class="ghost" data-welcome-help data-i18n="welcome_read_guide">Read the guide</button><button type="button" class="primary" data-welcome-dismiss data-i18n="welcome_dismiss">Got it</button></div>
+</div>
   <div id="notice" class="notice" role="status" hidden></div>
-  <section id="incomplete-project" class="incomplete-project" aria-label="Project setup incomplete" hidden>
-    <span>This project needs funder guidelines to finish setup.</span>
-    <button type="button" class="ghost" id="resume-guidelines">Add guidelines</button>
+  <section id="incomplete-project" class="incomplete-project" aria-label="Project setup incomplete" data-i18n-attr="aria-label:incomplete" hidden>
+    <span data-i18n="needs_guidelines">This project needs funder guidelines to finish setup.</span>
+    <button type="button" class="ghost" id="resume-guidelines" data-i18n="add_guidelines">Add guidelines</button>
   </section>
-  <div id="no-project" class="empty" hidden><h2>Choose a project</h2><p>Select a project above or create one to start checking invoices.</p></div>
+  <div id="no-project" class="empty" hidden><h2 data-i18n="choose_project">Choose a project</h2><p data-i18n="choose_project_hint">Select a project above or create one to start checking invoices.</p></div>
   <section id="panel-invoices" class="panel" aria-labelledby="tab-invoices">
     <div id="invoice-home">
-      <div class="section-head"><div><h2 class="page-title">Invoices</h2><p id="invoice-count" class="muted" role="status" aria-live="polite"></p></div></div>
-      <button type="button" class="drop" id="invoice-drop"><b>Add invoices</b><span>Choose PDFs or photos, or drop them here</span></button>
+      <div class="section-head"><div><h2 class="page-title" data-i18n="invoices">Invoices</h2><p id="invoice-count" class="muted" role="status" aria-live="polite"></p></div></div>
+      <button type="button" class="drop" id="invoice-drop"><b data-i18n="add_invoices">Add invoices</b><span data-i18n="drop_invoices">Choose PDFs or photos, or drop them here</span></button>
       <input type="file" id="invoice-upload" accept=".pdf,.png,.jpg,.jpeg,.webp" multiple hidden>
       <div class="toolbar export-pick" id="export-pick-bar" hidden>
-        <button type="button" class="primary" id="export-selected-btn">Export selected</button>
-        <button type="button" class="ghost" id="export-clear-btn">Clear selection</button>
+        <button type="button" class="primary" id="export-selected-btn" data-i18n="export_selected">Export selected</button>
+        <button type="button" class="ghost" id="export-clear-btn" data-i18n="clear_selection">Clear selection</button>
       </div>
       <div id="invoice-upload-results"></div>
       <div id="invoice-rules-status"></div>
@@ -95,67 +114,45 @@
     <section id="invoice-detail" class="invoice-detail" hidden></section>
   </section>
   <section id="panel-setup" class="panel" aria-labelledby="tab-setup" hidden>
-    <div class="section-head"><h2 class="page-title">Project setup</h2></div>
+    <div class="section-head"><h2 class="page-title" data-i18n="setup">Project setup</h2></div>
     <div id="setup-notice" class="setup-notice" role="status" aria-live="polite" hidden></div>
-    <nav class="subtabs" aria-label="Setup sections">
-      <button data-sub="inbox" hidden>Inbox <span id="inbox-count"></span></button>
-      <button data-sub="rules">Rules</button>
-      <button data-sub="types">Invoice types</button>
-      <button data-sub="fields">Fields to extract</button>
-      <button data-sub="learnings">Tips from corrections</button>
-      <button data-sub="project">Project details</button>
+    <nav class="subtabs" aria-label="Setup sections" data-i18n-attr="aria-label:setup_sections">
+      <button data-sub="inbox" hidden><span data-i18n="inbox">Inbox</span> <span id="inbox-count"></span></button>
+      <button data-sub="rules" data-i18n="rules">Rules</button>
+      <button data-sub="types" data-i18n="invoice_types">Invoice types</button>
+      <button data-sub="fields" data-i18n="fields">Fields to extract</button>
+      <button data-sub="learnings" data-i18n="tips">Tips from corrections</button>
+      <button data-sub="project" data-i18n="details">Project details</button>
     </nav>
     <div id="setup-body"></div>
   </section>
 
+  <section id="panel-export" class="panel" aria-labelledby="tab-export" hidden>
+    <h2 class="page-title" data-i18n="export">Export</h2>
+    <div id="panel-export-layouts"></div>
+    <div id="export-body"></div>
+  </section>
+
   <section id="panel-settings" class="panel" aria-labelledby="tab-settings" hidden>
-    <div class="section-head"><h2 class="page-title">Settings</h2></div>
-    <nav class="subtabs" aria-label="Settings sections">
-      <button type="button" data-settings-sub="export" aria-controls="panel-export" aria-current="page">Export</button>
-      <button type="button" data-settings-sub="history" aria-controls="panel-history">History</button>
-      <button type="button" data-settings-sub="assistant" aria-controls="panel-assistant-settings">Assistant settings</button>
+    <div class="section-head"><h2 class="page-title" data-i18n="settings">Settings</h2></div>
+    <nav class="subtabs" aria-label="Settings sections" data-i18n-attr="aria-label:settings_sections">
+      <button type="button" data-settings-sub="history" aria-controls="panel-history" data-i18n="history">History</button>
+      <button type="button" data-settings-sub="assistant" aria-controls="panel-assistant-settings" data-i18n="assistant_settings">Assistant settings</button>
     </nav>
-    <section id="panel-export" data-settings-panel="export" aria-labelledby="export-title" hidden>
-      <h3 id="export-title">Export</h3>
-      <div id="export-body"></div>
-    </section>
-    <section id="panel-export-layouts" data-settings-panel="sheet" aria-labelledby="export-layouts-title" hidden></section>
     <section id="panel-history" data-settings-panel="history" aria-labelledby="history-title" hidden>
-      <h3 id="history-title">History</h3>
+      <h3 id="history-title" data-i18n="history">History</h3>
       <div id="history-body"></div>
     </section>
     <section id="panel-assistant-settings" data-settings-panel="assistant" aria-labelledby="assistant-settings-title" hidden>
-      <h3 id="assistant-settings-title">Assistant settings</h3>
+      <h3 id="assistant-settings-title" data-i18n="assistant_settings">Assistant settings</h3>
       <div id="assistant-settings-body"></div>
     </section>
   </section>
   <section id="panel-help" class="panel help" aria-labelledby="tab-help" hidden>
-    <div class="section-head"><h2 class="page-title">Help</h2></div>
-    <h3>Ask in the chat</h3>
-    <ul>
-      <li><b>“Check the new invoices”</b> reads each invoice, applies the confirmed rules and marks the evidence.</li>
-      <li><b>“Propose rules from the guidelines”</b> suggests rules, cites the source page and explains where to look.</li>
-      <li><b>“Suggest improvements”</b> uses your corrections to propose clearer descriptions. Review them in the Project setup Inbox.</li>
-      <li>Use <b>“Switch to project …”</b> or <b>“Start a new project”</b> to manage projects from the chat.</li>
-    </ul>
-    <h3>Check a specific invoice</h3>
-    <p>Open the invoice, choose <b>Copy check request</b> and paste the request into your project chat. For one finding, use its <b>Copy question</b> action. Project and invoice IDs travel with the request.</p>
-    <h3>Use the workspace</h3>
-    <p>Use <b>Invoices</b> to add invoices, review findings and correct results. Choose an outcome at the top of a rule finding and enter your reason, or use <b>Edit reason</b> to explain the existing decision. On a checked invoice, <b>Export</b> offers the marked PDF, CSV and copyable results.</p>
-    <p>Under <b>Project setup</b>, add funder guidelines in <b>Project details</b>, review proposals in the <b>Inbox</b> and edit descriptions and rules. After confirming reviews, use <b>Tips from corrections → Copy improvement request</b> to ask the assistant for suggestions. In <b>Settings → Export</b>, you can also download workbooks, setup files and selected history entries, or copy a confirmed spreadsheet row. Open <b>History</b> to see project activity or <b>Assistant settings</b> to choose models.</p>
-    <h3>Remove or switch off items</h3>
-    <p>Use <b>Delete invoice</b> or the <b>Delete</b> button on a rule, invoice type, field, tip or guideline to remove something added by mistake. The dialog says what else goes and what stays, and History records the deletion. If something still uses the item, switch it off instead: it moves to the end of the list, marked <b>Off</b>, and <b>Switch on</b> brings it back with its saved values.</p>
-    <h3>Export for the funder's sheet</h3>
-    <p>Under <b>Settings → Export → Funder sheet</b>, choose the columns of your funder's justification sheet in their order, then <b>Copy with headings</b> or <b>Copy without headings</b> and paste into the sheet. Only invoices with a confirmed review are exported. To export a few invoices, tick them in the invoice list and choose <b>Export selected</b>.</p>
-    <h3>First-time setup</h3>
-    <ol>
-      <li>Sign in to Claude Code or Codex on this computer.</li>
-      <li>Open this folder in the app and ask “Set this up”. The assistant installs Python and the required tools in the workspace folder.</li>
-      <li>Ask “Open the workspace”, or double-click <code>start-workspace</code> in the folder.</li>
-      <li>Choose a project at the top, or create one with the funder guidelines. You can start with standard fields, copy an existing project, or import a shared setup.</li>
-      <li>If you use Codex, trust this folder when prompted so Codex uses the assistant settings.</li>
-    </ol>
-    <p class="muted small">The full guide is in README.md in this folder.</p>
+    <div class="section-head"><h2 class="page-title" data-i18n="help">Help</h2></div>
+    <button type="button" class="ghost" id="show-intro" data-i18n="welcome_show">Show introduction</button>
+    <button type="button" class="ghost" id="show-guide" data-i18n="welcome_read_guide" hidden>Read the guide</button>
+    <div id="guide-content" aria-live="polite"></div>
   </section>
 </main>
 

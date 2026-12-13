@@ -12,9 +12,10 @@ import subprocess
 import sys
 import threading
 from datetime import date, datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import pytest
 from PIL import Image
@@ -126,12 +127,14 @@ def make_project(slug, name="Proyecto Ejemplo", *, empty=False):
 def reading(supplier, number, day, amount, payee, *, stamp="pass", stamp_reason="Funding stamp seen.",
             amount_note=None):
     def found(value):
-        return {"value": value, "status": "found"} if value is not None else {"value": None, "status": "not_found"}
+        return {"value": value, "status": "found", "unmarked_reason": "Synthetic reading"} if value is not None else {"value": None, "status": "not_found"}
     amount_field = found(amount) | ({"note": amount_note} if amount_note else {})
     return {"type_id": "GASTO",
             "fields": {"supplier": found(supplier), "invoice_number": found(number), "invoice_date": found(day),
-                       "total_amount": amount_field, "payee": found(payee)},
-            "visual": {"R3": {"verdict": stamp, "reason": stamp_reason}},
+                       "total_amount": amount_field, "payee": found(payee),
+                       "expense_description": found(None), "payment_date": found(None),
+                       "payment_method": found(None)},
+            "visual": {"R3": {"verdict": stamp, "reason": stamp_reason, "unmarked_reason": "Synthetic reading"}},
             "questions": [], "summary": "Expense receipt."}
 
 
@@ -768,7 +771,22 @@ def test_http_feedback_download_and_summary(api_base):
     feedback = fb()
     slug = scenario()["slug"]
     common.set_current_project(slug)
-    with urlopen(f"{api_base}/api/export/feedback.json?project={slug}", timeout=10) as response:
+
+    class TokenParser(HTMLParser):
+        token = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "meta" and attrs.get("name") == "session-token":
+                self.token = attrs.get("content")
+
+    with urlopen(api_base + "/", timeout=10) as response:
+        parser = TokenParser()
+        parser.feed(response.read().decode("utf-8"))
+    assert parser.token
+    headers = {"Origin": api_base, "X-Session-Token": parser.token}
+    request = Request(f"{api_base}/api/export/feedback.json?project={slug}", headers=headers)
+    with urlopen(request, timeout=10) as response:
         assert response.status == 200
         disposition = response.headers.get("Content-Disposition", "")
         body = response.read()
@@ -788,8 +806,8 @@ def test_http_feedback_download_and_summary(api_base):
 
     # Even with a selected project, the download must name its project.
     with pytest.raises(HTTPError) as error:
-        urlopen(f"{api_base}/api/export/feedback.json", timeout=10)
-    assert 400 <= error.value.code < 500
+        urlopen(Request(f"{api_base}/api/export/feedback.json", headers=headers), timeout=10)
+    assert 400 <= error.value.code < 500 and error.value.code != 403
 
 
 # -- 15. CLI --------------------------------------------------------------------------------
@@ -881,6 +899,11 @@ def test_basis_marks_the_corrections_about_the_changed_item(ws):
 def test_audit_columns_for_assistant_output(ws):
     feedback = fb()
     slug = scenario()["slug"]
+    # Legacy results can still have fields that were never read.
+    path = common.result_path(slug, INV1)
+    stored = common.load_json(path)
+    (stored.get("ai_original") or stored)["fields"].pop("payment_method", None)
+    common.save_json(path, stored)
     document = feedback.build(slug)
     c1 = feedback.invoice_code(slug, INV1)
     invoice = one(document, "invoices", invoice=c1)

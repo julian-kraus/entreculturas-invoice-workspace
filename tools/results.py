@@ -33,7 +33,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-from checks import DUPLICATE_RULE, RULE_OUTCOMES, applicable_rules, checked_result, final_fields, record_for_display
+from checks import DUPLICATE_RULE, RULE_OUTCOMES, applicable_rules, checked_result, current_display, final_fields, record_for_display
 from common import (
     WorkspaceError, ambiguous_invoice_ids, current_project, invoice_display_name, invoice_path, load_config, load_json, log, now_iso, print_json,
     project_dir, rel, result_path, retired_ids, save_json,
@@ -70,6 +70,39 @@ def require_inbox_handled(slug: str) -> None:
 ALLOWED_KEYS = {"type_id", "type_reason", "fields", "visual", "questions", "summary", "supplier_invoices", "consistency_findings"}
 
 
+def _require_evidence_pages(source: Path, locations: list[dict]) -> None:
+    """Reject references beyond the source without creating a page cache on preview."""
+    referenced = [item.get("page") for item in locations if isinstance(item, dict) and item.get("page") is not None]
+    if not referenced:
+        return
+    if source.suffix.lower() == ".pdf":
+        import pypdfium2
+        from common import PDFIUM_LOCK
+        try:
+            with PDFIUM_LOCK:
+                document = pypdfium2.PdfDocument(source.read_bytes())
+                try:
+                    count = len(document)
+                finally:
+                    document.close()
+        except Exception as exc:
+            raise WorkspaceError("The invoice pages could not be read to verify evidence locations.") from exc
+    else:
+        count = 1
+    if any(type(page) is not int or page < 1 or page > count for page in referenced):
+        raise WorkspaceError(f"An evidence location points outside this document, which has {count} page(s).")
+
+
+def _draft_locations(draft: dict) -> list[dict]:
+    locations = list((draft.get("fields") or {}).values()) + list((draft.get("visual") or {}).values())
+    locations.extend(draft.get("consistency_findings") or [])
+    for supplier in draft.get("supplier_invoices") or []:
+        locations.append(supplier)
+        locations.extend((supplier.get("fields") or {}).values())
+        locations.extend((supplier.get("visual") or {}).values())
+    return locations
+
+
 def revision(result: dict | None) -> str | None:
     if not result:
         return None
@@ -93,16 +126,16 @@ def marked_path(path: Path, result: dict) -> str:
 def detail_state(slug: str, invoice_id: str) -> dict:
     path = result_path(slug, invoice_id)
     stored = load_json(path) or {}
-    result = record_for_display(stored or None)
     config = load_config(slug)
+    result = current_display(stored or None, config)
     row = None
     if is_confirmed(result):
         types = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
         row = summary_row(result, types, config)
     candidate = stored.get("pending_recheck")
     if candidate:
-        candidate = candidate | {"origin": candidate.get("origin", "unknown"), "result": record_for_display(candidate["result"])}
-    return {"result": result, "revision": revision(result), "candidate": candidate,
+        candidate = candidate | {"origin": candidate.get("origin", "unknown"), "result": current_display(candidate["result"], config)}
+    return {"result": result, "revision": revision(stored or None), "candidate": candidate,
             "confirmed_row": row, "marked_pdf": marked_path(path, result) if result else None,
             "expense_lines": serialize(expense_lines(result, config)) if result else [],
             "expense_setup": expense_setup(result, config)}
@@ -325,10 +358,11 @@ def save(slug: str, invoice_id: str, draft: dict, *, intent: str = "initial",
                     "display_file": invoice_display_name(slug, invoice_id, source=source),
                     "checked_at": now_iso(), "checked_by": "assistant",
                     "source_digest": current["source_digest"],
-                    "fields": {}, "visual": {}, "questions": [], "summary": ""} | draft
-        checked = checked_result(slug, incoming, require_visual=True)
+                    "fields": {}, "visual": {}, "questions": [], "summary": ""} | draft | {"coverage_marker": 1}
+        checked = checked_result(slug, incoming, require_visual=True, strict=True)
+        _require_evidence_pages(source, _draft_locations(incoming))
         if dry_run:
-            return {"invoice": invoice_id, "status": checked["status"], "rules_checked": checked["rules_checked"],
+            return {"invoice": invoice_id, "status": checked["status"], "coverage": checked["coverage"], "rules_checked": checked["rules_checked"],
                     "rule_results": checked["rule_results"]}
         # Refresh the page cache only once the draft validates.
         render(slug, invoice_id)
@@ -449,12 +483,35 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
         earlier_rules = {k: v for k, v in (previous_review.get("rules") or {}).items() if k in unseen}
         earlier_reasons = {k: v for k, v in (previous_review.get("rule_reasons") or {}).items() if k in unseen}
         evidence = body.get("evidence", previous_review.get("evidence", {}))
-        if not isinstance(evidence, dict) or set(evidence) - {"fields", "rules"}:
+        if not isinstance(evidence, dict) or set(evidence) - {"fields", "rules", "supplier_fields"}:
             raise WorkspaceError("Evidence locations must be grouped by field or rule.")
+        if "supplier_fields" not in evidence and "supplier_fields" in (previous_review.get("evidence") or {}):
+            evidence = evidence | {"supplier_fields": previous_review["evidence"]["supplier_fields"]}
+        elif isinstance(evidence.get("supplier_fields"), dict):
+            previous_supplier = (previous_review.get("evidence") or {}).get("supplier_fields") or {}
+            if isinstance(previous_supplier, dict):
+                merged_supplier = dict(previous_supplier)
+                for index, fields in evidence["supplier_fields"].items():
+                    if isinstance(fields, dict) and isinstance(merged_supplier.get(index, {}), dict):
+                        merged_supplier[index] = merged_supplier.get(index, {}) | fields
+                    else:
+                        merged_supplier[index] = fields
+                evidence = evidence | {"supplier_fields": merged_supplier}
         kept_locations = {k: v for k, v in ((previous_review.get("evidence") or {}).get("fields") or {}).items()
                           if k in hidden}
         if kept_locations and isinstance(evidence.get("fields", {}), dict):
             evidence = evidence | {"fields": kept_locations | evidence.get("fields", {})}
+        def validate_location(location):
+            if not isinstance(location, dict) or set(location) - {"page", "box", "unmarked_reason"}:
+                raise WorkspaceError("Select a valid location on an invoice page.")
+            from checks import _box_problems
+            if _box_problems("Evidence", location, validate_page_only=True):
+                raise WorkspaceError("Select a valid location on an invoice page.")
+            if location.get("box") is None and "page" not in location:
+                raise WorkspaceError("Select a valid location on an invoice page.")
+            if "unmarked_reason" in location and not isinstance(location["unmarked_reason"], str):
+                raise WorkspaceError("Enter a text explanation for the evidence location.")
+
         for group, known in (("fields", known_fields), ("rules", known_rules)):
             locations = evidence.get(group, {})
             if not isinstance(locations, dict):
@@ -462,11 +519,30 @@ def save_review(slug: str, invoice_id: str, body: dict) -> dict:
             for key, location in locations.items():
                 if key not in known or not isinstance(location, dict):
                     raise WorkspaceError("This evidence location does not belong to the invoice.")
-                box, page = location.get("box"), location.get("page")
-                if (type(page) is not int or page < 1 or not isinstance(box, list) or len(box) != 4
-                        or any(type(v) not in (int, float) for v in box)
-                        or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1)):
-                    raise WorkspaceError("Select a valid location on an invoice page.")
+                validate_location(location)
+        supplier_locations = evidence.get("supplier_fields", {})
+        if not isinstance(supplier_locations, dict):
+            raise WorkspaceError("Supplier evidence must be keyed by invoice number.")
+        for index, fields in supplier_locations.items():
+            if (not isinstance(index, str) or not index.isdigit() or str(int(index)) != index
+                    or int(index) >= len(suppliers) or not isinstance(fields, dict)):
+                raise WorkspaceError("Supplier evidence does not match an invoice.")
+            for name, location in fields.items():
+                if name not in supplier_field_names or name not in suppliers[int(index)].get("fields", {}):
+                    raise WorkspaceError("Supplier evidence does not match an invoice field.")
+                validate_location(location)
+        # Existing legacy locations may be out of range; only validate new reviewer edits.
+        old_evidence = previous_review.get("evidence") or {}
+        changed_locations = []
+        for group in ("fields", "rules"):
+            old_group = old_evidence.get(group) or {}
+            changed_locations.extend(location for key, location in (evidence.get(group) or {}).items()
+                                     if old_group.get(key) != location)
+        old_supplier = old_evidence.get("supplier_fields") or {}
+        for index, fields in supplier_locations.items():
+            old_fields = old_supplier.get(index) or {}
+            changed_locations.extend(location for key, location in fields.items() if old_fields.get(key) != location)
+        _require_evidence_pages(invoice_path(slug, invoice_id), changed_locations)
         status = body.get("status")
         if status not in ("draft", "confirmed"):
             raise WorkspaceError("Choose Save draft or Confirm review.")

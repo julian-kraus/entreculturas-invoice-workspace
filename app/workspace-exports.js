@@ -1,11 +1,19 @@
-import { api, button, copyText, el, notify, projectUrl, state, when } from "./workspace.js";
+import { api, authHeaders, bindTranslation, button, copyText, download, el, notify, projectUrl, spreadsheetLiteral, state, when } from "./workspace.js";
 import { historyDetails, historyRow, loadProjectHistory } from "./workspace-tools.js";
+import { t } from "./i18n.js";
+
+const EXPORT_TEXT = {
+  resultsPdf: "Download results PDF",
+  workbook: "One Excel workbook with checked invoices, findings and extracted values. The table layout does not affect it.",
+  setup: "Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips. They leave out invoices, results and guidelines and are not a backup.",
+};
 
 const invoiceSelections = new Map();
 const historySelections = new Map();
 
 function downloadLink(text, path, project) {
-  return el("a", { class: "ghost-link", href: projectUrl(path, project), text });
+  if (path.startsWith("/files/")) return el("a", { class: "ghost-link", href: projectUrl(path, project), text });
+  return button(text, () => download(path, undefined, project).catch(error => notify(() => error.translation ? error.translation() : error.message, true)));
 }
 
 function workbookButton(text, path, project) {
@@ -14,7 +22,7 @@ function workbookButton(text, path, project) {
     try {
       const data = await api("POST", path, undefined, project);
       window.location.href = projectUrl(data.url, project);
-    } catch (error) { notify(error.message, true); }
+    } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
     finally { download.disabled = false; }
   });
   return download;
@@ -22,6 +30,68 @@ function workbookButton(text, path, project) {
 
 function exportMessage(text) {
   return el("p", { class: "muted small", text });
+}
+
+function translatedText(node, key) {
+  bindTranslation(node, () => { node.textContent = t(key); });
+  return node;
+}
+
+function setupImport(project) {
+  function describe(value, prefix = "") {
+    if (value === null || value === undefined) return [`${prefix}: ${t("setup_import_none")}`];
+    if (typeof value !== "object") return [`${prefix}: ${String(value)}`];
+    return Object.entries(value).flatMap(([key, item]) =>
+      describe(item, [prefix, key.replaceAll("_", " ")].filter(Boolean).join(" → ")));
+  }
+  const file = el("input", { type: "file", accept: ".json,application/json" });
+  bindTranslation(file, () => file.setAttribute("aria-label", t("setup_import_file")));
+  const previewArea = el("div", { "aria-live": "polite" });
+  let generation = 0;
+  file.addEventListener("change", async () => {
+    const request = ++generation;
+    previewArea.replaceChildren();
+    if (!file.files.length) return;
+    try {
+      const setup = JSON.parse(await file.files[0].text());
+      const preview = await api("POST", "/api/setup-merge/preview", { setup }, project);
+      if (request !== generation || project !== state.current || !previewArea.isConnected) return;
+      const labels = { project: "details", invoice_types: "invoice_types", fields: "fields", rules: "rules", learnings: "tips", exports: "setup_import_layouts" };
+      const sections = Object.entries(preview.parts).map(([key, part]) => {
+        const heading = el("h5");
+        if (labels[key]) bindTranslation(heading, () => { heading.textContent = t(labels[key]); });
+        else heading.textContent = key;
+        return el("section", {}, heading, ...[["setup_import_additions", part.added], ["setup_import_conflicts", part.conflicts]].map(([label, items]) => {
+          const count = el("strong");
+          bindTranslation(count, () => { count.textContent = `${t(label)} (${items.length})`; });
+          return el("div", {}, count, items.length ? el("ul", {}, items.map(item => el("li", {},
+            describe(item).map(line => el("div", { text: line }))))) : null);
+        }));
+      });
+      const apply = button("", async () => {
+        apply.disabled = true;
+        try {
+          await api("POST", "/api/setup-merge/apply", { setup, snapshot: preview.snapshot }, project);
+          previewArea.replaceChildren(translatedText(el("p", { role: "status" }), "setup_import_done"));
+          file.value = "";
+        } catch (error) {
+          const message = el("p", { role: "alert" });
+          bindTranslation(message, () => { message.textContent = `${error.message} ${t("setup_import_retry")}`; });
+          previewArea.replaceChildren(message);
+        }
+      });
+      bindTranslation(apply, () => { apply.textContent = t("setup_import_confirm"); });
+      const omitted = { invoices: "invoices", results: "setup_import_results", reviews: "setup_import_reviews", "guideline files": "setup_import_guidelines", history: "history", "pending description changes": "setup_import_pending", "feedback key": "setup_import_feedback_key" };
+      previewArea.replaceChildren(translatedText(el("h4"), "setup_import_preview"),
+        translatedText(exportMessage(""), "setup_import_explanation"), ...sections,
+        translatedText(el("h5"), "setup_import_omitted"),
+        el("ul", {}, preview.omissions.map(item => omitted[item] ? translatedText(el("li"), omitted[item]) : el("li", { text: item }))), apply);
+    } catch (error) {
+      if (request === generation) previewArea.replaceChildren(el("p", { role: "alert", text: error.message }));
+    }
+  });
+  return el("div", {}, translatedText(el("h4"), "setup_import_title"),
+    translatedText(exportMessage(""), "setup_import_description"), file, previewArea);
 }
 
 function downloadText(text, type, filename) {
@@ -34,61 +104,70 @@ function downloadText(text, type, filename) {
 }
 
 function resultLabel(value) {
-  const text = String(value ?? "").replaceAll("_", " ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  const keys = {
+    passes: "invoice_status_passes", "no applicable rules": "invoice_status_no_applicable_rules",
+    "fails rules": "invoice_status_fails_rules", "needs a look": "invoice_status_needs_a_look",
+    "not checked": "invoice_status_not_checked", passed: "finding_outcome_passed",
+    failed: "finding_outcome_failed", unclear: "finding_outcome_unclear",
+    not_applicable: "finding_outcome_not_applicable", found: "export_field_found",
+    not_found: "export_field_not_found", uncertain: "field_uncertain",
+  };
+  return Object.hasOwn(keys, value) ? t(keys[value]) : String(value ?? "");
 }
 
 function reviewLabel(status) {
-  if (status === "confirmed") return "Reviewed";
-  return status === "draft" ? "Draft saved" : "Awaiting confirmation";
+  if (status === "confirmed") return t("csv_reviewed");
+  return t(status === "draft" ? "csv_draft_saved" : "csv_awaiting_confirmation");
 }
 
 function csvCell(value) {
-  const text = String(value ?? "");
   // Quote each cell and treat formula-like imported text as a literal in spreadsheets.
-  const literal = typeof value !== "number" && /^[\s\u200b]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(text) ? "'" + text : text;
+  const literal = String(spreadsheetLiteral(value));
   return '"' + literal.replaceAll('"', '""') + '"';
 }
 
 function resultsCsv(data) {
-  const header = ["Project", "Project ID", "File", "Invoice ID", "Invoice type", "Check status", "Review status",
-    "Checked at", "Reviewed at", "Rules checked", "Category", "Item ID", "Item", "Outcome or status",
-    "Value", "Explanation", "Corrected"];
-  const context = [data.project_name, data.project, data.file, data.invoice, data.invoice_type, resultLabel(data.status),
+  const header = ["project", "csv_project_id", "csv_file", "csv_invoice_id", "export_invoice_type", "csv_check_status", "csv_coverage", "csv_review_status",
+    "csv_checked_at", "csv_reviewed_at", "csv_rules_checked", "csv_category", "csv_item_id", "csv_item", "csv_outcome",
+    "csv_value", "csv_explanation", "csv_corrected"].map(key => t(key));
+  const context = [data.project_name, data.project, data.file, data.invoice, data.invoice_type, resultLabel(data.status), t(`coverage_${data.coverage?.state || "unknown"}`),
     reviewLabel(data.review_status), data.checked_at, data.reviewed_at, data.rules_checked];
   const rows = [];
-  if (!data.rules_checked) rows.push(["Summary", "", "No applicable rules", "", "", "", ""]);
+  if (data.coverage?.outdated_rules?.length) rows.push([t("csv_summary"), "", t("coverage_outdated_csv"), "", "", data.coverage.outdated_rules.join(", "), ""]);
+  if (!data.rules_checked) rows.push([t("csv_summary"), "", t(data.has_applicable_rules === false ? "csv_no_rules" : "csv_no_findings_coverage"), "", "", "", ""]);
   for (const finding of data.findings) {
-    rows.push(["Finding", finding.id, finding.name, resultLabel(finding.outcome), "", finding.reason, ""]);
+    rows.push([t("csv_finding"), finding.id, finding.name, resultLabel(finding.outcome), "", finding.reason, ""]);
   }
   for (const field of data.fields) {
-    rows.push(["Extracted value", field.id, field.name, resultLabel(field.status), field.value, "", field.corrected ? "Yes" : ""]);
+    rows.push([t("csv_extracted_value"), field.id, field.name, resultLabel(field.status), field.value, "", field.corrected ? t("csv_yes") : ""]);
   }
-  if (!rows.length) rows.push(["Summary", "", "No findings or extracted values", "", "", "", ""]);
+  if (!rows.length) rows.push([t("csv_summary"), "", t("csv_no_results"), "", "", "", ""]);
   return "\ufeff" + [header, ...rows.map(row => [...context, ...row])]
     .map(row => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
 function resultsText(data) {
   const context = [
-    `Invoice: ${data.file} (${data.invoice})`,
-    `Project: ${data.project_name} (${data.project})`,
-    data.invoice_type ? `Invoice type: ${data.invoice_type}` : null,
-    `Check result: ${resultLabel(data.status)}`,
-    `Review status: ${reviewLabel(data.review_status)}`,
-    data.checked_at ? `Checked: ${when(data.checked_at)}` : null,
-    data.reviewed_at ? `Review saved: ${when(data.reviewed_at)}` : null,
-    `Rules checked: ${data.rules_checked}`,
+    `${t("copied_invoice")}: ${data.file} (${data.invoice})`,
+    `${t("project")}: ${data.project_name} (${data.project})`,
+    data.invoice_type ? `${t("export_invoice_type")}: ${data.invoice_type}` : null,
+    `${t("copied_check_result")}: ${resultLabel(data.status)}`,
+    `${t("csv_coverage")}: ${t(`coverage_${data.coverage?.state || "unknown"}`)}`,
+    data.coverage?.outdated_rules?.length ? t("coverage_outdated_summary", {names: data.coverage.outdated_rules.join(", ")}) : null,
+    `${t("csv_review_status")}: ${reviewLabel(data.review_status)}`,
+    data.checked_at ? `${t("copied_checked")}: ${when(data.checked_at)}` : null,
+    data.reviewed_at ? `${t("copied_review_saved")}: ${when(data.reviewed_at)}` : null,
+    `${t("csv_rules_checked")}: ${data.rules_checked}`,
   ].filter(Boolean);
   const findings = data.findings.map(finding => {
     const title = `• ${finding.name} · ${resultLabel(finding.outcome)}`;
     return finding.reason ? `${title}\n  ${finding.reason.replaceAll("\n", "\n  ")}` : title;
   });
-  if (!data.rules_checked) findings.unshift("No applicable rules.");
+  if (!data.rules_checked) findings.unshift(`${t(data.has_applicable_rules === false ? "csv_no_rules" : "csv_no_findings_coverage")}.`);
   const fields = data.fields.map(field =>
-    `• ${field.name} · ${field.value ?? "—"} (${[resultLabel(field.status), field.corrected ? "Corrected" : ""].filter(Boolean).join(", ")})`);
-  return [context.join("\n"), ["Rule findings", ...findings].join("\n"),
-    fields.length ? ["Extracted values", ...fields].join("\n") : null].filter(Boolean).join("\n\n");
+    `• ${field.name} · ${field.value ?? "—"} (${[resultLabel(field.status), field.corrected ? t("csv_corrected") : ""].filter(Boolean).join(", ")})`);
+  return [context.join("\n"), [t("copied_rule_findings"), ...findings].join("\n"),
+    fields.length ? [t("copied_extracted_values"), ...fields].join("\n") : null].filter(Boolean).join("\n\n");
 }
 
 async function loadInvoiceOptions(container, id, project, isCurrent, { confirmedRow = false, finish } = {}) {
@@ -96,115 +175,105 @@ async function loadInvoiceOptions(container, id, project, isCurrent, { confirmed
     container.replaceChildren();
     return;
   }
-  const loading = el("p", { class: "muted small", role: "status", text: "Loading invoice exports…" });
+  const loading = el("p", { class: "muted small", role: "status" });
+  let loadingError = null;
+  bindTranslation(loading, () => { loading.textContent = loadingError
+    ? (loadingError.translation ? loadingError.translation() : loadingError.message)
+    : t("export_loading_invoice"); });
   container.replaceChildren(loading);
   const current = () => isCurrent() && loading.isConnected;
   let data;
   try {
     data = await api("GET", `/api/export/invoice/${encodeURIComponent(id)}`, undefined, project);
   } catch (error) {
-    if (current()) loading.textContent = error.message;
+    if (current()) {
+      loadingError = error;
+      loading.textContent = error.translation ? error.translation() : error.message;
+    }
     return;
   }
   if (!current()) return;
   if (!data.results) {
-    container.replaceChildren(exportMessage("Check this invoice to export its results."));
+    container.replaceChildren(translatedText(exportMessage(""), "export_check_invoice"));
     return;
   }
   const actions = el("div", { class: "action-row" });
-  if (data.marked_pdf_url) {
-    const pdf = downloadLink("Download marked PDF", data.marked_pdf_url, project);
-    if (finish) pdf.addEventListener("click", finish);
+  const pdfMessage = el("div", { role: "status" });
+  if (data.marked_pdf_url && data.source_available !== false) {
+    const pdf = button("", async () => {
+      pdf.disabled = true;
+      try {
+        const response = await fetch(projectUrl(data.marked_pdf_url, project), { method: "POST",
+          headers: { ...authHeaders(), "Content-Type": "application/json" }, body: "{}" });
+        if (!response.ok) {
+          const error = await response.json().catch(() => ({}));
+          throw new Error(error.error || t("export_source_unavailable"));
+        }
+        const url = URL.createObjectURL(await response.blob());
+        const link = el("a", { href: url, download: `${id}-marked.pdf` });
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        finish?.();
+      } catch (error) {
+        const problem = el("p");
+        bindTranslation(problem, () => { problem.textContent = t("export_pdf_error", {error: error.message}); });
+        pdfMessage.replaceChildren(problem);
+        if (data.historical_marked_pdf_url) pdfMessage.append(translatedText(exportMessage(""), "export_historical_warning"),
+          translatedText(downloadLink("", data.historical_marked_pdf_url, project), "export_previous_pdf"));
+      } finally { pdf.disabled = false; }
+    });
+    bindTranslation(pdf, () => { pdf.textContent = t("export_results_pdf"); });
     actions.append(pdf);
   }
   actions.append(
-    button("Download CSV", () => {
+    translatedText(button("", () => {
       downloadText(resultsCsv(data.results), "text/csv;charset=utf-8", `${id}-results.csv`);
       finish?.();
-    }),
-    button("Copy results", () => {
+    }), "export_csv"),
+    translatedText(button("", () => {
       finish?.();
-      void copyText(resultsText(data.results), "Invoice results copied.");
-    }));
-  const several = state.selected === id && (state.detail?.expense_lines || []).length > 1;
-  if (confirmedRow && data.confirmed_row) actions.append(button(several ? "Copy confirmed rows" : "Copy confirmed row", () => {
-    copyConfirmedRows(id, project, data.confirmed_row).catch(error => notify(error.message, true));
-  }));
-  if (confirmedRow && data.register_row) actions.append(button("Copy register row", () => {
-    const line = data.register_row.map(value => String(value ?? "").replace(/[\t\r\n]+/g, " ")).join("\t");
-    void copyText(line, "Register row copied.");
-  }));
-  container.replaceChildren(actions);
-  if (!data.marked_pdf_url) container.append(exportMessage("This invoice has no marked PDF."));
-  if (confirmedRow && !data.confirmed_row) container.append(exportMessage("Confirm the invoice review to copy its spreadsheet row."));
-}
-
-// The invoice's rows in the column order of the layout last chosen under Settings → Export → Funder sheet.
-async function copyConfirmedRows(id, project, fallback) {
-  const { layouts } = await api("GET", "/api/exports", undefined, project);
-  const saved = localStorage.getItem(`export-layout:${project}`);
-  const layout = layouts.find(l => l.id === saved) || layouts[0];
-  if (!layout) {
-    await copyText(fallback.map(v => String(v ?? "").replace(/[\t\r\n]+/g, " ")).join("\t"), "Confirmed row copied in workbook column order.");
-    return;
+      void copyText(resultsText(data.results), () => t("export_results_copied"));
+    }), "export_copy_results"));
+  if (data.register_row) actions.append(translatedText(button("", () => {
+    void copyText(data.register_row, () => t("export_register_copied"));
+  }), "export_copy_register"));
+  container.replaceChildren(actions, pdfMessage);
+  if (data.source_available === false && data.historical_marked_pdf_url) {
+    pdfMessage.replaceChildren(translatedText(exportMessage(""), "export_missing_historical_warning"),
+      translatedText(downloadLink("", data.historical_marked_pdf_url, project), "export_previous_pdf"));
   }
-  const query = new URLSearchParams({ layout: layout.id, invoices: id });
-  const data = await api("GET", `/api/exports/rows?${query}`, undefined, project);
-  await copyText(data.tsv_rows_only, `Copied in the column order of “${layout.name}”.`);
-}
-
-export function openInvoiceExport(trigger) {
-  const { exportInvoice: id, exportProject: project } = trigger.dataset;
-  const sameInvoice = () => state.tab === "invoices" && state.current === project && state.selected === id;
-  if (!sameInvoice()) return;
-  const options = el("div", { class: "export-options" });
-  const title = el("h2", { id: "invoice-export-title", text: "Export invoice results" });
-  const filename = state.invoices.find(invoice => invoice.id === id)?.file || id;
-  const description = el("div", { id: "invoice-export-description" },
-    el("p", { text: filename }), exportMessage(state.reviewDirty
-      ? "Exports use the last saved results. Your unsaved edits stay open in the review."
-      : "Choose a format for the saved results."));
-  const close = button("Close", () => dialog.close());
-  close.autofocus = true;
-  const dialog = el("dialog", { class: "invoice-export-dialog", "aria-labelledby": title.id,
-    "aria-describedby": description.id }, title, description, options, el("div", { class: "row-end" }, close));
-  dialog.addEventListener("close", () => {
-    dialog.remove();
-    if (trigger.isConnected) trigger.focus();
-    else if (sameInvoice()) document.querySelector("#invoice-detail [data-export-invoice]")?.focus();
-  }, { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
-  void loadInvoiceOptions(options, id, project, () => dialog.open && sameInvoice(), { finish: () => dialog.close() });
 }
 
 function invoiceExports(invoices, project) {
-  const title = el("h3", { text: "Individual invoice results" });
+  const title = translatedText(el("h3"), "export_individual_results");
   if (!invoices.length) {
     return { section: el("section", { class: "card" }, title,
-      exportMessage("Check an invoice to export its results or confirm its review to copy its spreadsheet row.")) };
+      translatedText(exportMessage(""), "export_check_first")) };
   }
 
   const options = el("div", { class: "export-options" });
   const loadSelected = () => loadInvoiceOptions(options, select ? select.value : invoices[0].id, project,
-    () => project === state.current && state.tab === "settings" && state.settingsSub === "export", { confirmedRow: true });
+    () => project === state.current && state.tab === "export", { confirmedRow: true });
   const displayNames = new Map();
   for (const invoice of invoices) displayNames.set(invoice.file, (displayNames.get(invoice.file) || 0) + 1);
   const select = invoices.length > 1 ? el("select", { id: "export-invoice", onchange: () => {
     invoiceSelections.set(project, select.value);
     void loadSelected();
-  } }, el("option", { value: "", "data-placeholder": true, text: "Choose an invoice" }),
+  } }, translatedText(el("option", { value: "", "data-placeholder": true }), "export_choose_invoice"),
   invoices.map(invoice => el("option", { value: invoice.id,
     text: displayNames.get(invoice.file) > 1 ? `${invoice.file} (${invoice.id})` : invoice.file }))) : null;
   if (select) {
     const preferred = invoiceSelections.get(project) ?? state.selected ?? "";
     select.value = invoices.some(invoice => invoice.id === preferred) ? preferred : "";
   }
-  const invoiceControl = select ? el("label", { for: "export-invoice", class: "export-invoice-label" }, "Checked invoice", select) :
-    el("p", { class: "muted", text: `Checked invoice: ${invoices[0].file}` });
+  const invoiceControl = select ? el("label", { for: "export-invoice", class: "export-invoice-label" },
+    translatedText(el("span"), "export_checked_invoice"), select) : el("p", { class: "muted" });
+  if (!select) bindTranslation(invoiceControl, () => {
+    invoiceControl.textContent = `${t("export_checked_invoice")}: ${invoices[0].file}`;
+  });
   return {
     section: el("section", { class: "card" }, title,
-      exportMessage("Download findings and extracted values as a CSV, or copy the results."), invoiceControl, options),
+      translatedText(exportMessage(""), "export_invoice_description"), invoiceControl, options),
     loadSelected,
   };
 }
@@ -221,16 +290,16 @@ function historyExportOptions(entries, project) {
   const remembered = historySelections.get(project) || new Set();
   const selected = new Set(keyedEntries.map(({ key }) => key).filter(key => remembered.has(key)));
   historySelections.set(project, selected);
-  const download = button("Download selected entries", () => {
+  const download = button("", () => {
     const text = keyedEntries.filter(({ key }) => selected.has(key)).map(({ entry }) =>
       [`${when(entry.at)} · ${entry.action} · ${entry.who}`, ...historyDetails(entry)].join("\n"));
-    downloadText([`Project history · ${project}`, ...text].join("\n\n") + "\n", "text/plain;charset=utf-8", `${project}-history.txt`);
+    downloadText([`${t("export_history_document")} · ${project}`, ...text].join("\n\n") + "\n", "text/plain;charset=utf-8", `${project}-history.txt`);
   });
   const updateDownload = () => {
     download.disabled = selected.size === 0;
-    download.textContent = selected.size ? `Download selected entries (${selected.size})` : "Download selected entries";
+    download.textContent = t("export_history_download") + (selected.size ? ` (${selected.size})` : "");
   };
-  updateDownload();
+  bindTranslation(download, updateDownload);
   const rows = keyedEntries.map(({ entry, key }) => historyRow(entry,
     el("input", { type: "checkbox", checked: selected.has(key), onchange: event => {
       if (event.target.checked) selected.add(key);
@@ -238,55 +307,47 @@ function historyExportOptions(entries, project) {
       updateDownload();
     } })));
   return el("div", { class: "export-options" },
-    exportMessage("Select the entries to include in the text file. Expand Details to see what each entry contains."),
+    translatedText(exportMessage(""), "export_history_instructions"),
     el("div", { class: "action-row" }, download), el("ul", { class: "history" }, rows));
 }
 
 function feedbackSummary(counts) {
-  const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
-  return [plural(counts.reviewed_invoices, "reviewed invoice", "reviewed invoices"),
-    plural(counts.corrected_fields, "corrected value", "corrected values"),
-    plural(counts.overridden_rules, "changed finding", "changed findings"),
-    plural(counts.learnings, "tip", "tips"),
-    `${plural(counts.proposals, "suggested change", "suggested changes")} (${counts.approved_proposals} approved)`].join(" · ");
+  return [t("export_feedback_reviewed", { count: counts.reviewed_invoices }),
+    t("export_feedback_corrected", { count: counts.corrected_fields }),
+    t("export_feedback_findings", { count: counts.overridden_rules }),
+    t("export_feedback_tips", { count: counts.learnings }),
+    `${t("export_feedback_proposals", { count: counts.proposals })} (${t("export_feedback_approved", { count: counts.approved_proposals })})`].join(" · ");
 }
 
 function feedbackExport(project) {
-  const status = el("p", { class: "muted small", role: "status", text: "Counting reviews…" });
+  const status = translatedText(el("p", { class: "muted small", role: "status" }), "export_feedback_loading");
   api("GET", "/api/feedback/summary", undefined, project)
-    .then(counts => { status.textContent = `In the file now: ${feedbackSummary(counts)}.`; })
-    .catch(error => { status.textContent = error.message; });
-  return el("section", { class: "card" }, el("h3", { text: "Review feedback for the developers" }),
-    exportMessage("One file with correction categories, rule outcomes, suggestions and activity counts, so the developers can see where the assistant needs to improve."),
-    exportMessage("Invoice names are replaced by codes. Free-form notes, reasons, summaries, tips and descriptions are left out. Pseudonymous identifiers, dates and value shapes remain and may be sensitive. Review the file before sharing."),
-    status,
-    el("details", {}, el("summary", { text: "What's in the file" }),
-      el("ul", { class: "small" }, [
-        "Invoices: type, check result and how many values and findings the reviewer changed.",
-        "Field reviews: for each value, whether it was corrected and how (filled in, cleared, format only, different amount, date or text).",
-        "Rule reviews: what the assistant decided and the final decision.",
-        "Rules and tips: coded identifiers, rule invoice types, statuses and who suggested them; tip text is omitted.",
-        "Suggested changes: identifiers, decisions and correction categories.",
-        "History: timestamps, roles and actions; free-form details are omitted.",
-      ].map(text => el("li", { text })))),
-    el("div", { class: "action-row" }, downloadLink("Download feedback file", "/api/export/feedback.json", project)));
+    .then(counts => bindTranslation(status, () => { status.textContent = t("export_feedback_current", { summary: feedbackSummary(counts) }); }))
+    .catch(error => bindTranslation(status, () => { status.textContent = error.translation ? error.translation() : error.message; }));
+  return el("section", { class: "card" }, translatedText(el("h3"), "export_feedback_title"),
+    translatedText(exportMessage(""), "export_feedback_description"),
+    translatedText(exportMessage(""), "export_feedback_privacy"), status,
+    el("details", {}, translatedText(el("summary"), "export_feedback_contents"),
+      el("ul", { class: "small" }, ["export_feedback_item_1", "export_feedback_item_2", "export_feedback_item_3",
+        "export_feedback_item_4", "export_feedback_item_5", "export_feedback_item_6"].map(key => translatedText(el("li"), key)))),
+    el("div", { class: "action-row" }, translatedText(downloadLink("", "/api/export/feedback.json", project), "export_feedback_download")));
 }
 
 function historyExports(project) {
   const options = el("div");
   const history = el("details", { ontoggle: () => {
     if (history.open) void loadProjectHistory(options, project, entries => historyExportOptions(entries, project));
-  } }, el("summary", { text: "Select history entries" }), options);
-  return el("section", { class: "card" }, el("h3", { text: "Project history" }), history);
+  } }, translatedText(el("summary"), "export_history_select"), options);
+  return el("section", { class: "card" }, translatedText(el("h3"), "export_history_title"), history);
 }
 
 function feedbackExports(project) {
   const details = el("details");
   const preview = el("div", { class: "export-options" });
-  details.append(el("summary", { text: "Preview feedback counts" }), preview);
+  details.append(translatedText(el("summary"), "export_feedback_preview"), preview);
   details.addEventListener("toggle", async () => {
     if (!details.open) return;
-    const loading = el("p", { role: "status", text: "Loading feedback counts…" });
+    const loading = translatedText(el("p", { role: "status" }), "export_feedback_loading");
     preview.replaceChildren(loading);
     try {
       const feedback = await api("GET", "/api/export/feedback", undefined, project);
@@ -294,13 +355,13 @@ function feedbackExports(project) {
       const content = JSON.stringify(feedback, null, 2) + "\n";
       preview.replaceChildren(
         el("pre", { text: content }),
-        button("Download feedback counts", () => downloadText(content, "application/json;charset=utf-8", "feedback-counts.json")));
+        translatedText(button("", () => downloadText(content, "application/json;charset=utf-8", "feedback-counts.json")), "export_feedback_download_counts"));
     } catch (error) {
       if (loading.isConnected) loading.textContent = error.message;
     }
   });
-  return el("section", { class: "card" }, el("h3", { text: "Feedback counts" }),
-    exportMessage("Preview the complete file before sharing. It contains aggregate counts of confirmed reviews, corrections, tips, proposals and history entries. It excludes names, invoice details, correction values and history text. Counts can still be sensitive."),
+  return el("section", { class: "card" }, translatedText(el("h3"), "export_feedback_counts"),
+    translatedText(exportMessage(""), "export_feedback_counts_description"),
     details);
 }
 
@@ -308,39 +369,33 @@ export async function loadExports() {
   const panel = document.getElementById("export-body");
   const project = state.current;
   if (!project) {
-    panel.replaceChildren(el("p", { class: "empty", text: "Choose or create a project to export its files." }));
+    panel.replaceChildren(translatedText(el("p", { class: "empty" }), "export_project_choose"));
     return;
   }
 
-  const loading = el("p", { class: "muted", role: "status", text: "Loading project exports…" });
+  const loading = translatedText(el("p", { class: "muted", role: "status" }), "export_project_loading");
   panel.replaceChildren(loading);
   let invoices = [];
   let errorMessage;
   try {
     invoices = (await api("GET", "/api/invoices", undefined, project)).filter(invoice => invoice.revision);
   } catch (error) { errorMessage = error.message; }
-  if (project !== state.current || state.tab !== "settings" ||
-      state.settingsSub !== "export" || !loading.isConnected) return;
+  if (project !== state.current || state.tab !== "export" || !loading.isConnected) return;
 
-  const reportButton = workbookButton("Download project workbook", "/api/report", project);
+  const reportButton = translatedText(workbookButton("", "/api/report", project), "export_project_workbook");
   reportButton.disabled = !invoices.length;
   const invoiceOptions = errorMessage ? null : invoiceExports(invoices, project);
   panel.replaceChildren(
-    el("section", { class: "card" }, el("h3", { text: "Project results" }),
-      exportMessage(errorMessage || (invoices.length
-        ? "One Excel workbook with checked invoices, findings and extracted values. Funder sheet column settings do not affect it."
-        : "Check an invoice to create the project workbook.")),
+    el("section", { class: "card" }, translatedText(el("h3"), "export_project_results"),
+      errorMessage ? exportMessage(errorMessage) : translatedText(exportMessage(""), invoices.length ? "export_project_description" : "export_project_empty"),
       el("div", { class: "action-row" }, reportButton)),
     invoiceOptions?.section,
-    el("section", { class: "card" }, el("h3", { text: "Funder sheet" }),
-      exportMessage("Choose columns for confirmed invoices and expense lines, then copy or download as Excel or CSV. These columns apply only to the funder sheet."),
-      button("Configure funder sheet", event => event.currentTarget.dispatchEvent(new CustomEvent("open-funder-sheet", { bubbles: true })))),
-    el("section", { class: "card" }, el("h3", { text: "Project setup" }),
-      exportMessage("Download an importable setup file to share or an Excel workbook to read. Both include invoice types, fields, rules and tips."),
+    el("section", { class: "card" }, translatedText(el("h3"), "export_setup_title"),
+      translatedText(exportMessage(""), "export_setup_description"),
       el("div", { class: "action-row" },
-        downloadLink("Download setup JSON", "/api/export/setup.json", project),
-        downloadLink("Download confirmed rules ZIP", "/api/export/rules.zip", project),
-        workbookButton("Download setup workbook", "/api/export/setup.xlsx", project))),
+        translatedText(downloadLink("", "/api/export/setup.json", project), "export_setup_json"),
+        translatedText(downloadLink("", "/api/export/rules.zip", project), "export_rules_zip"),
+        translatedText(workbookButton("", "/api/export/setup.xlsx", project), "export_setup_workbook")), setupImport(project)),
     feedbackExports(project), feedbackExport(project), historyExports(project));
   await invoiceOptions?.loadSelected?.();
 }

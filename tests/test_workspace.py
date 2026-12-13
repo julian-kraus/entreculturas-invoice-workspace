@@ -48,7 +48,9 @@ def draft(date="28 août 2025", stamp="pass", number="A-1"):
         "fields": {
             "total_amount": {"value": "30.000", "status": "found", "page": 1, "box": [0.7, 0.4, 0.9, 0.45]},
             "invoice_date": {"value": date, "status": "found", "page": 1, "box": [0.6, 0.1, 0.9, 0.15]},
-            "invoice_number": {"value": number, "status": "found"},
+            "invoice_number": {"value": number, "status": "found", "unmarked_reason": "Synthetic reading"},
+            **{name: {"value": None, "status": "not_found"} for name in
+               ("expense_description", "payment_date", "payment_method")},
         },
         "visual": {"R3": {"verdict": stamp, "reason": "Stamp seen", "page": 1, "box": [0.2, 0.5, 0.6, 0.7]}},
         "questions": [],
@@ -84,14 +86,30 @@ def test_preview_and_visual_completeness(project):
     with pytest.raises(common.WorkspaceError, match="COMMON"):
         results.save(project, "receipt-a", reading, dry_run=True)
     assert not common.result_path(project, "receipt-a").exists()
-    reading["visual"]["COMMON"] = {"verdict": "not_applicable", "reason": "This is not a flight."}
+    reading["visual"]["COMMON"] = {"verdict": "not_applicable", "reason": "This is not a flight.", "unmarked_reason": "No applicable evidence"}
     preview = results.save(project, "receipt-a", reading, dry_run=True)
     assert not common.result_path(project, "receipt-a").exists()
     assert {r["rule_id"]: r["outcome"] for r in preview["rule_results"]}["COMMON"] == "not_applicable"
     reading["visual"]["COMMON"]["reason"] = ""
-    with pytest.raises(common.WorkspaceError, match="reason for not_applicable"):
+    with pytest.raises(common.WorkspaceError, match="reason"):
         results.save(project, "receipt-a", reading)
     assert not common.result_path(project, "receipt-a").exists()
+
+
+def test_page_only_locations_must_be_inside_source_for_new_saves_and_edits(project):
+    reading = draft()
+    reading["fields"]["invoice_number"] |= {"page": 2, "unmarked_reason": "No reliable box"}
+    with pytest.raises(common.WorkspaceError, match="outside this document"):
+        results.save(project, "receipt-a", reading, dry_run=True)
+    assert not common.result_path(project, "receipt-a").exists()
+
+    results.save(project, "receipt-a", draft())
+    stored = common.result_path(project, "receipt-a").read_bytes()
+    state = results.detail_state(project, "receipt-a")
+    with pytest.raises(common.WorkspaceError, match="outside this document"):
+        results.save_review(project, "receipt-a", {"status": "confirmed", "revision": state["revision"],
+            "evidence": {"fields": {"invoice_number": {"page": 2, "box": None}}}})
+    assert common.result_path(project, "receipt-a").read_bytes() == stored
 
 
 def test_grid_boxes():

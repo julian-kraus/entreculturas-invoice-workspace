@@ -41,6 +41,17 @@ def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
     items, used = [], set()
     for outcome in result.get("rule_results", []):
         evidence = outcome.get("evidence")
+        overrides = ((result.get("review") or {}).get("evidence") or {}).get("rules") or {}
+        reviewer_location = outcome["rule_id"] in overrides
+        supplier_results = outcome.get("supplier_results") or []
+        original_location = None
+        if reviewer_location and supplier_results:
+            priority = {"failed": 3, "unclear": 2, "passed": 1, "not_applicable": 0}
+            worst = max(supplier_results, key=lambda item: priority.get(item.get("outcome"), 2))
+            original_location = worst.get("evidence")
+            if not original_location or not original_location.get("page"):
+                original_location = next((item["evidence"] for item in supplier_results
+                                          if (item.get("evidence") or {}).get("page")), original_location)
         kind = outcome["outcome"]
         # An explicit reviewer decision can keep the evidence for an exempt finding.
         # Existing automatic exemptions have no numbered finding in their saved PDFs.
@@ -49,11 +60,13 @@ def marks_for(result: dict, hidden: set[str] = frozenset()) -> list[dict]:
             items.append({"label": outcome["name"], "rule_id": outcome["rule_id"], "page": evidence["page"], "box": evidence["box"],
                           "kind": outcome["outcome"]})
             used.add((evidence["page"], tuple(evidence["box"])))
-        for index, supplier in enumerate(outcome.get("supplier_results") or [], 1):
+        for index, supplier in enumerate(supplier_results, 1):
             location = supplier.get("evidence") or {}
+            if reviewer_location and original_location and location.get("page") == original_location.get("page") and location.get("box") == original_location.get("box"):
+                continue
             key = (location.get("page"), tuple(location.get("box") or []))
             if location.get("box") and key not in used and supplier.get("outcome") in COLORS:
-                items.append({"label": f"{outcome['name']} · supplier invoice {index}",
+                items.append({"label": f"{outcome['name']} · supplier invoice {index}", "rule_id": outcome["rule_id"],
                               "page": location["page"], "box": location["box"],
                               "kind": supplier["outcome"]})
                 used.add(key)
@@ -114,12 +127,21 @@ def summary_pages(result: dict, items: list[dict]) -> list[Image.Image]:
     write(f"Document: {result.get('display_file') or result.get('file') or result.get('invoice', '')}")
     review = result.get("review") or {}
     write(f"Review: {review.get('status', 'awaiting confirmation')} · Result: {result.get('status', '')}")
+    coverage = (result.get("coverage") or {}).get("state", "unknown")
+    if coverage != "complete":
+        write(f"Coverage: {coverage}")
+    outdated = (result.get("coverage") or {}).get("outdated_rules") or []
+    if outdated:
+        write("Some saved findings refer to rules that no longer apply: " + ", ".join(outdated))
     findings = result.get("rule_results") or []
     if not findings:
-        write("No confirmed rules apply to this document.")
+        write("No confirmed rules apply to this document." if result.get("current_rule_count") == 0
+              else "No findings recorded; check coverage.")
     for finding in findings:
         mark = next((m for m in items if m.get("rule_id") == finding.get("rule_id")), None)
-        location = f" · Page {mark['page']}, mark {mark['number']}" if mark else ""
+        evidence = finding.get("evidence") or {}
+        location = (f" · Page {mark['page']}, mark {mark['number']}" if mark else
+                    f" · Page {evidence['page']}, not marked" if evidence.get("page") else "")
         write(f"{finding.get('name', '')} · {finding.get('outcome', '').replace('_', ' ')}{location}")
         if finding.get("message"):
             write(finding["message"])
@@ -144,7 +166,12 @@ def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
     if out_dir is None:
         out_dir = work_dir(slug, invoice_id) / "redrawn"
     out_dir.mkdir(parents=True, exist_ok=True)
-    items = marks_for(result, switched_off(load_config(slug), result.get("type_id")))
+    from invoice_pdf import create_invoice_pdf
+    config = load_config(slug)
+    from checks import applicable_rules, current_display
+    result = current_display(result, config)
+    result["current_rule_count"] = len(applicable_rules(result, config))
+    items = marks_for(result, switched_off(config, result.get("type_id")))
     if any(item["page"] < 1 or item["page"] > len(page_files) for item in items):
         raise WorkspaceError("An evidence box points to a page outside this document. Check its page number.")
     marked_pages, outputs = [], []
@@ -171,8 +198,7 @@ def _draw(slug: str, invoice_id: str, *, result: dict | None = None,
     pdf_path = out_dir / f"{invoice_id}-marked.pdf"
     if not marked_pages:
         raise WorkspaceError("The invoice has no readable pages.")
-    all_pages = summary_pages(result, items) + marked_pages
-    all_pages[0].save(pdf_path, save_all=True, append_images=all_pages[1:], resolution=150)
+    create_invoice_pdf(result, items, marked_pages, pdf_path)
     return {"invoice": invoice_id, "marks": items, "pages": outputs, "pdf": rel(pdf_path)}
 
 

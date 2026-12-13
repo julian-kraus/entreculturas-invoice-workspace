@@ -8,12 +8,15 @@ from openpyxl import load_workbook
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 import checks
 import common
+import expenses
 import report
 from marks import marks_for
 import results
+import server
 
 
 @pytest.fixture
@@ -33,8 +36,10 @@ def project(tmp_path, monkeypatch):
 
 
 def reading(amount="100"):
-    return {"type_id": "DOC", "fields": {"total_amount": {"status": "found", "value": amount, "page": 1,
-                                                          "box": [0.1, 0.2, 0.3, 0.4]}}}
+    """A full reading: the configured total plus an explicit not_found for each implicit standard field."""
+    fields = {field["name"]: {"status": "not_found", "value": None} for field in expenses.STANDARD_FIELDS}
+    fields["total_amount"] = {"status": "found", "value": amount, "page": 1, "box": [0.1, 0.2, 0.3, 0.4]}
+    return {"type_id": "DOC", "fields": fields}
 
 
 def check(slug, amount="100"):
@@ -149,7 +154,7 @@ def test_no_applicable_rules_new_and_legacy(project):
     common.save_json(path, old)
     view = detail(project)
     assert view["result"]["status"] == "no applicable rules"
-    assert view["confirmed_row"][-1] == 0 and workbook_row(project)[3] == "no applicable rules"
+    assert view["confirmed_row"][9] == 0 and workbook_row(project)[3] == "no applicable rules"
     assert common.load_json(path) == old
     candidate = check(project, "150")
     assert candidate["staged"] and detail(project)["revision"] == view["revision"]
@@ -294,6 +299,249 @@ def test_recalculation_preserves_unconfirmed_staff_draft(project):
         results.recalculate(project, "receipt", expected_revision=before["revision"])
     assert detail(project) == before
     assert Path(before["marked_pdf"]).read_bytes() == pdf_before
+
+
+def test_legacy_recalculation_leaves_confirmed_result_untouched(project):
+    check(project)
+    path = common.result_path(project, "receipt")
+    legacy = common.load_json(path)
+    legacy.pop("coverage_marker")
+    legacy.pop("coverage")
+    legacy["fields"].pop("payment_date")
+    legacy["review"] = {"status": "confirmed"}
+    common.save_json(path, legacy)
+    before = detail(project)
+    results.recalculate(project, "receipt", expected_revision=before["revision"])
+    after = detail(project)
+    stored = common.load_json(path)
+    stored.pop("pending_recheck")
+    assert stored == legacy
+    assert after["revision"] == before["revision"]
+    assert after["candidate"]["result"]["coverage"]["state"] == "unknown"
+    assert after["candidate"]["result"]["status"] == "needs a look"
+
+
+def test_recheck_does_not_replace_staff_draft_with_coverage(project):
+    check(project)
+    confirm(project)
+    original = detail(project)
+    results.save_review(project, "receipt", {
+        "revision": original["revision"], "status": "draft", "fields": {"total_amount": "150"},
+    })
+    before = detail(project)
+    with pytest.raises(results.ReviewConflict, match="pending change"):
+        results.save(project, "receipt", reading("170"), intent="recheck", expected_revision=before["revision"])
+    after = detail(project)
+    assert after["result"] == before["result"]
+    assert after["candidate"] == before["candidate"]
+    assert after["candidate"]["result"]["review"]["fields"]["total_amount"] == "150"
+
+
+def test_new_active_fields_update_visible_coverage_without_changing_result(project):
+    check(project)
+    path = common.result_path(project, "receipt")
+    saved = common.load_json(path)
+    before = detail(project)
+    assert before["result"]["status"] == "passes"
+    fields_path = common.project_dir(project) / "fields.json"
+    fields = common.load_json(fields_path)
+    common.save_json(fields_path, fields + [{"id": "NEW", "name": "new_field", "label": "New", "type_id": "DOC"}])
+
+    after = detail(project)
+    listing = server.invoice_list(project)[0]
+    assert after["result"]["coverage"]["state"] == "incomplete"
+    assert "new_field" in after["result"]["coverage"]["unchecked_fields"]
+    assert after["result"]["status"] == listing["status"] == "needs a look"
+    assert listing["coverage"]["state"] == "incomplete"
+    assert after["revision"] == listing["revision"] == before["revision"]
+    assert common.load_json(path) == saved
+
+
+def test_legacy_display_shows_unknown_coverage_without_changing_revision(project):
+    check(project)
+    path = common.result_path(project, "receipt")
+    legacy = common.load_json(path)
+    legacy.pop("coverage_marker")
+    legacy.pop("coverage")
+    legacy.pop("revision")
+    common.save_json(path, legacy)
+    original_revision = results.revision(legacy)
+    shown = detail(project)
+    assert shown["result"]["coverage"]["state"] == "unknown"
+    assert shown["result"]["status"] == legacy["status"]
+    assert shown["revision"] == original_revision
+    assert common.load_json(path) == legacy
+
+
+def test_new_visual_rule_marks_saved_result_incomplete(project):
+    check(project)
+    before = detail(project)
+    rules_path = common.project_dir(project) / "rules.json"
+    rules = common.load_json(rules_path)
+    common.save_json(rules_path, rules + [{"id": "NEW_VISUAL", "type_id": "DOC", "status": "confirmed",
+                                          "name": "Signature", "check": "visual"}])
+    after = detail(project)
+    assert after["result"]["coverage"]["unjudged_visual_rules"] == ["NEW_VISUAL"]
+    assert after["result"]["coverage"]["state"] == "incomplete"
+    assert after["result"]["status"] == "needs a look"
+    assert after["revision"] == before["revision"]
+
+
+@pytest.mark.parametrize("change", ["remove", "disable", "reject"])
+def test_previously_checked_rule_no_longer_applicable_is_identified_without_rewriting(project, change):
+    check(project)
+    path = common.result_path(project, "receipt")
+    saved = path.read_bytes()
+    before = detail(project)
+    rules_path = common.project_dir(project) / "rules.json"
+    rules = common.load_json(rules_path)
+    if change == "remove":
+        rules = []
+    elif change == "disable":
+        rules[0]["enabled"] = False
+    else:
+        rules[0]["status"] = "rejected"
+    common.save_json(rules_path, rules)
+    after = detail(project)
+    assert after["result"]["coverage"]["state"] == "incomplete"
+    assert after["result"]["coverage"]["outdated_rules"] == ["R1"]
+    assert after["result"]["status"] == "needs a look"
+    assert after["result"]["rule_results"][0]["rule_id"] == "R1"
+    assert after["revision"] == before["revision"]
+    assert path.read_bytes() == saved
+
+
+def test_edited_failed_rule_is_historical_not_current_failure(project):
+    reading_failed = reading()
+    reading_failed['fields']['total_amount'] = {'status': 'not_found', 'value': None}
+    results.save(project, 'receipt', reading_failed)
+    before = detail(project)
+    assert before['result']['status'] == 'fails rules'
+    path = common.result_path(project, 'receipt')
+    saved = path.read_bytes()
+    rules_path = common.project_dir(project) / 'rules.json'
+    rules = common.load_json(rules_path)
+    rules[0]['description'] = 'Changed requirement for the amount'
+    common.save_json(rules_path, rules)
+    after = detail(project)
+    assert after['result']['status'] == 'needs a look'
+    assert 'R1' in after['result']['coverage']['unjudged_rules']
+    assert after['result']['rule_results'][0]['outcome'] == 'failed'
+    assert after['revision'] == before['revision']
+    assert path.read_bytes() == saved
+
+
+def test_current_failure_remains_when_another_failed_rule_is_edited(project):
+    rules_path = common.project_dir(project) / 'rules.json'
+    rules = common.load_json(rules_path)
+    rules.append(rules[0] | {'id': 'R2', 'name': 'Second requirement', 'severity': 'error'})
+    rules[0]['severity'] = 'error'
+    common.save_json(rules_path, rules)
+    reading_failed = reading()
+    reading_failed['fields']['total_amount'] = {'status': 'not_found', 'value': None}
+    results.save(project, 'receipt', reading_failed)
+    rules[0]['description'] = 'Changed requirement'
+    common.save_json(rules_path, rules)
+    current = detail(project)['result']
+    assert current['coverage']['state'] == 'incomplete'
+    assert current['status'] == 'fails rules'
+    assert current['coverage']['unjudged_rules'] == ['R1']
+
+
+@pytest.mark.parametrize('change', ['remove', 'disable', 'reject'])
+def test_current_failure_remains_when_another_failed_rule_no_longer_applies(project, change):
+    rules_path = common.project_dir(project) / 'rules.json'
+    rules = common.load_json(rules_path)
+    rules[0]['severity'] = 'error'
+    rules.append(rules[0] | {'id': 'R2', 'name': 'Second requirement'})
+    common.save_json(rules_path, rules)
+    failed = reading()
+    failed['fields']['total_amount'] = {'status': 'not_found', 'value': None}
+    results.save(project, 'receipt', failed)
+    path = common.result_path(project, 'receipt')
+    before = path.read_bytes()
+    if change == 'remove':
+        rules = rules[1:]
+    elif change == 'disable':
+        rules[0]['enabled'] = False
+    else:
+        rules[0]['status'] = 'rejected'
+    common.save_json(rules_path, rules)
+    shown = detail(project)['result']
+    assert shown['coverage']['outdated_rules'] == ['R1']
+    assert shown['coverage']['state'] == 'incomplete'
+    assert shown['status'] == 'fails rules'
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("had_rule", [False, True])
+def test_new_field_rule_is_not_reported_as_already_checked(project, had_rule):
+    rules_path = common.project_dir(project) / "rules.json"
+    if not had_rule:
+        common.save_json(rules_path, [])
+    check(project)
+    before = detail(project)
+    rules = common.load_json(rules_path)
+    common.save_json(rules_path, rules + [{"id": "NEW_RULE", "type_id": "DOC", "status": "confirmed",
+                                          "name": "Amount checked again", "field": "total_amount", "check": "required"}])
+    after = detail(project)
+    assert after["result"]["coverage"]["state"] == "incomplete"
+    assert "NEW_RULE" in after["result"]["coverage"]["unjudged_rules"]
+    assert after["result"]["status"] == "needs a look"
+    assert after["revision"] == before["revision"]
+
+
+def test_changed_rule_is_not_reported_as_already_checked(project):
+    check(project)
+    before = detail(project)
+    rules_path = common.project_dir(project) / "rules.json"
+    rules = common.load_json(rules_path)
+    rules[0]["check"] = "range"
+    rules[0]["value"] = "200,300"
+    common.save_json(rules_path, rules)
+    after = detail(project)
+    assert after["result"]["coverage"]["state"] == "incomplete"
+    assert after["result"]["coverage"]["unjudged_rules"] == ["R1"]
+    assert after["result"]["status"] == "needs a look"
+    assert after["revision"] == before["revision"]
+    results.recalculate(project, "receipt", expected_revision=before["revision"])
+    recalculated = detail(project)["result"]
+    assert recalculated["coverage"]["state"] == "complete"
+    assert recalculated["status"] == "fails rules"
+
+
+def test_changed_visual_rule_stays_unchecked_after_recalculation(project):
+    rules_path = common.project_dir(project) / "rules.json"
+    common.save_json(rules_path, [{"id": "VIS", "type_id": "DOC", "status": "confirmed",
+                                   "name": "Signature", "check": "visual", "description": "Signed"}])
+    results.save(project, "receipt", reading() | {"visual": {"VIS": {"verdict": "pass", "reason": "Signed", "unmarked_reason": "Synthetic reading"}}})
+    before = detail(project)
+    rules = common.load_json(rules_path)
+    rules[0]["description"] = "Signed and stamped"
+    common.save_json(rules_path, rules)
+    results.recalculate(project, "receipt", expected_revision=before["revision"])
+    after = detail(project)["result"]
+    assert after["coverage"]["state"] == "incomplete"
+    assert after["coverage"]["unjudged_rules"] == ["VIS"]
+    assert after["status"] == "needs a look"
+
+
+def test_changed_project_period_marks_date_rule_unchecked(project):
+    root = common.project_dir(project)
+    common.save_json(root / "project.json", {"name": "Demo", "period_start": "2025-01-01", "period_end": "2025-12-31"})
+    common.save_json(root / "rules.json", [{"id": "DATE", "type_id": "DOC", "status": "confirmed",
+                                            "name": "Within period", "field": "invoice_date", "check": "date_in_period"}])
+    fields = common.load_json(root / "fields.json")
+    common.save_json(root / "fields.json", fields + [{"id": "DATE_FIELD", "type_id": "DOC", "name": "invoice_date"}])
+    invoice = reading()
+    invoice["fields"]["invoice_date"] = {"status": "found", "value": "2025-03-01", "unmarked_reason": "Synthetic reading"}
+    results.save(project, "receipt", invoice)
+    before = detail(project)
+    common.save_json(root / "project.json", {"name": "Demo", "period_start": "2026-01-01", "period_end": "2026-12-31"})
+    after = detail(project)
+    assert after["result"]["coverage"]["unjudged_rules"] == ["DATE"]
+    assert after["result"]["status"] == "needs a look"
+    assert after["revision"] == before["revision"]
 
 
 def test_candidate_drafts_and_rechecks_require_observed_versions(project):
@@ -637,9 +885,9 @@ def test_old_result_without_lines_shows_one_full_line(project):
 
 def test_standard_fields_are_accepted_in_checks_and_reviews(project):
     draft = reading()
-    draft["fields"] |= {"expense_description": {"value": "Material de oficina", "status": "found"},
-                        "payment_date": {"value": "31/03/2025", "status": "found"},
-                        "payment_method": {"value": "Transferencia bancaria", "status": "found"}}
+    draft["fields"] |= {"expense_description": {"value": "Material de oficina", "status": "found", "unmarked_reason": "Synthetic reading"},
+                        "payment_date": {"value": "31/03/2025", "status": "found", "unmarked_reason": "Synthetic reading"},
+                        "payment_method": {"value": "Transferencia bancaria", "status": "found", "unmarked_reason": "Synthetic reading"}}
     results.save(project, "receipt", draft)
     saved = common.load_json(common.result_path(project, "receipt"))
     assert saved["fields"]["payment_method"]["value"] == "Transferencia bancaria"

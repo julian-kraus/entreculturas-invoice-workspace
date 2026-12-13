@@ -277,6 +277,8 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 44px) 5
 .inline-edit input:not([type="radio"]) { padding: 6px; border: 1px solid var(--line); border-radius: 4px; min-width: 0; max-width: 100%; }
 .invoice-header { display: flex; align-items: start; flex-wrap: wrap; gap: 12px 20px; }
 .invoice-header .back-heading { flex: 1 1 22rem; }
+.invoice-header .back-heading { flex-wrap: wrap; }
+.invoice-header .review-state { flex-basis: 100%; margin: 0 0 0 56px; }
 .invoice-header .action-row { align-items: stretch; max-width: 100%; }
 .invoice-header button { min-height: 44px; }
 .project-name { margin: 12px 0 0; color: var(--muted); font-size: .9rem; }
@@ -286,6 +288,9 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 44px) 5
 .invoice-description { max-width: 70ch; margin: 12px 0 16px; }
 .invoice-description p { margin: 4px 0 0; color: var(--muted); }
 .invoice-description .invoice-type { color: var(--ink); font-weight: 600; }
+.invoice-context { margin-top: 12px; padding: 8px 12px; background: var(--surface); border-radius: 8px; overflow-wrap: anywhere; }
+.invoice-context summary { cursor: pointer; font-weight: 600; }
+.invoice-context .invoice-description { margin: 8px 0; }
 .review-state { align-items: center; gap: 4px 8px; margin-bottom: 10px; }
 .pill.reviewed { background: #e4eeeb; color: #32594d; }
 .pill.no-applicable-rules { background: var(--look-bg); color: var(--look); }
@@ -299,6 +304,7 @@ main { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 3vw, 44px) 5
 .view-tabs { position: sticky; top: 0; z-index: 2; width: fit-content; border-radius: 8px; padding: 3px; margin-bottom: 12px; gap: 2px; }
 .view-tabs button { border: 0; background: transparent; }
 .view-tabs button[aria-pressed="true"] { background: var(--ink); color: white; }
+.review-detail, .document-viewer, .finding, .value-card { min-width: 0; overflow-wrap: anywhere; }
 .value-card { background: var(--surface); padding: 10px 12px; border-radius: 6px; }
 .evidence-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
 .evidence-heading > b, .evidence-title { min-width: 0; overflow-wrap: anywhere; }
@@ -413,3 +419,16 @@ legend { font-size: 0.85rem; font-weight: 600; padding: 0 4px; }
 .layout-management[open] summary::after { content: " ▴"; }
 .layout-management summary:hover { background: var(--surface-2); border-color: var(--muted); }
 .layout-management .action-row { margin-top: 10px; }
+
+.language-pick { display: flex; align-items: center; gap: 8px; }
+.language-pick select { max-width: 100%; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; }
+.project-document-drop { min-width: 0; padding: 12px; border-radius: 8px; background: var(--surface); }
+.project-document-drop input { max-width: 100%; }
+.project-document-drop p { overflow-wrap: anywhere; }
+.project-document-drop.drag-over { outline: 2px solid var(--accent); }
+
+.welcome { padding: 1.25rem; margin-bottom: 1rem; background: #fff; border-radius: .75rem; }
+.welcome[hidden] { display: none; }
+#guide-content { max-width: 76ch; line-height: 1.55; overflow-wrap: anywhere; }
+#guide-content img { display: block; max-width: 100%; height: auto; }
+#guide-content blockquote { margin-left: 0; padding: .8rem 1rem; background: #fff; border-radius: .5rem; }

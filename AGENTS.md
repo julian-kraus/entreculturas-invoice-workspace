@@ -32,6 +32,8 @@ This folder helps a non-technical team check invoices for grant justification. P
 
 ## Setup
 
+The supported Python range is 3.10 and newer, with no upper bound. The tested matrix is CPython 3.10, 3.12 and 3.15; 3.12 is the managed installation default. See the README dependency security section for branch-specific limitations.
+
 The workspace runtime is installed inside this folder (`.tools/` and `.venv/`). The assistant must already be installed and signed in. Network access and permission to run local programs are needed; organization policies may require IT assistance. Preserve project data before removing the folder.
 
 When someone asks to set things up, opens this folder for the first time, or a tool fails because `.tools/uv` or a module is missing, do these steps from the repository root. Explain in one sentence that you are installing the tools into this folder, then:
@@ -50,4 +52,8 @@ When setup succeeds, briefly introduce the two places they will use. They add gu
 
 If the person started from the repository link in an empty folder, first get the files: `git clone <link> .` if git is available, otherwise download `<link>/archive/refs/heads/main.zip` and unpack its contents into this folder. Then do the steps above, and tell them to start a new chat in this folder so the skills load.
 
-Before replacing or removing an installation, close the server and finish any running checks. Preserve the entire `projects/` directory, including confirmed results and history, plus `workspace.json` and local assistant preferences. Follow the README recovery procedure. Reports and setup exports each contain only a subset of the project.
+Before replacing or removing an installation, close the server and finish any running checks. For backup or restore requests use the standard-library `tools/backup.py` create, verify and restore commands described in the README. Restore conflicts require the person's explicit approval to replace them. If the tool is unavailable, use the manual copy fallback in the README. Preserve the entire `projects/` directory, including confirmed results and history, plus `workspace.json` and local assistant preferences. Reports and setup exports each contain only a subset of the project.
+
+## Updating a Git installation
+
+Close the server and finish rule detection first. Follow the [update and recovery procedure](README.md#backup-update-and-recovery): run `./.venv/bin/python tools/update.py` on macOS/Linux or `.\.venv\Scripts\python.exe tools/update.py` in Windows PowerShell. These use the workspace runtime without requiring system Python. If the runtime is missing, make the manual private data copy described in the README before restoring the runtime using the setup steps above. Older checkouts without the updater need temporary copies of both update and backup tools from the fetched upstream revision, as described there. Keep the reported backup and check the project after the update. If recovery fails, preserve the backup and follow the recovery procedure. Windows remains untested.

@@ -1,9 +1,12 @@
 """Cross-project workflows run against a disposable local server and generated pages."""
 
 import base64
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
+from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -17,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "app")]
 
 import common
+import guidelines
+import expenses
 import project
 import results
 import server
@@ -39,16 +44,31 @@ def api(workspace):
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
 
+    class TokenParser(HTMLParser):
+        token = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "meta" and attrs.get("name") == "workspace-token":
+                self.token = attrs.get("content")
+
+    origin = f"http://127.0.0.1:{http.server_port}"
+    parser = TokenParser()
+
     def call(path, data=None, method=None):
         raw = json.dumps(data).encode() if data is not None else None
-        request = Request(f"http://127.0.0.1:{http.server_port}{path}", data=raw, method=method,
-                          headers={"Content-Type": "application/json"})
+        request = Request(f"{origin}{path}", data=raw, method=method,
+                          headers={"Content-Type": "application/json", "Origin": origin,
+                                   "X-Workspace-Token": parser.token})
         with urlopen(request, timeout=5) as response:
             if response.headers.get_content_type() == "application/json":
                 return json.load(response)
             return response.read()
 
     try:
+        with urlopen(origin + "/", timeout=5) as response:
+            parser.feed(response.read().decode("utf-8"))
+        assert parser.token, "The workspace page must supply a session token"
         yield call
     finally:
         http.shutdown()
@@ -60,6 +80,138 @@ def image_upload(name, fmt="PNG"):
     buf = BytesIO()
     Image.new("RGB", (90, 120), "white").save(buf, fmt)
     return {"name": name, "data": base64.b64encode(buf.getvalue()).decode()}
+
+
+def test_project_documents_report_readability_and_are_scoped(api, workspace):
+    api("/api/project/create", {"name": "First"})
+    api("/api/project/create", {"name": "Second"})
+    stream = b"BT /F1 12 Tf 10 50 Td (Invoices need a date) Tj ET"
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"]
+    text_pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(text_pdf))
+        text_pdf.extend(f"{number} 0 obj\n".encode() + obj + b"\nendobj\n")
+    start = len(text_pdf)
+    text_pdf.extend(b"xref\n0 6\n0000000000 65535 f \n")
+    text_pdf.extend(b"".join(f"{offset:010d} 00000 n \n".encode() for offset in offsets))
+    text_pdf.extend(f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF".encode())
+    def upload(name, data):
+        return api("/api/guidelines/upload?project=first", {
+            "name": name, "data": base64.b64encode(data).decode()})
+    assert upload("source.pdf", text_pdf)["analysis"] == "analyzed"
+    assert upload("notes.txt", b"Dates are required")["analysis"] == "analyzed"
+    digests = {"source.pdf": hashlib.sha256(text_pdf).hexdigest(), "notes.txt": hashlib.sha256(b"Dates are required").hexdigest()}
+    common.save_json(workspace / "projects/first/work/rule-detection.json", {"status": "completed", "count": 0, "analyzed_digests": digests})
+    assert api("/api/rule-detection/status?project=first")["pending_files"] == []
+    upload("update.txt", b"New context")
+    assert api("/api/rule-detection/status?project=first")["pending_files"] == ["update.txt"]
+    assert api("/api/guidelines/upload?project=first", image_upload("scan.pdf", "PDF"))["analysis"] == "stored_only"
+    assert api("/api/rule-detection/status?project=first")["excluded_files"] == ["scan.pdf"]
+    assert api("/api/rule-detection/status?project=second")["excluded_files"] == []
+    with pytest.raises(HTTPError):
+        upload("script.exe", b"not allowed")
+    assert sorted(p.name for p in (workspace / "projects/first/guidelines").iterdir() if p.is_file()) == ["notes.txt", "scan.pdf", "source.pdf", "update.txt"]
+    assert not list((workspace / "projects/second/guidelines").glob("*"))
+    common.save_json(workspace / "projects/first/work/rule-detection.json", {"status": "completed", "count": 0, "excluded_files": ["scan.pdf"]})
+    (workspace / "projects/first/guidelines/scan.pdf").write_bytes(text_pdf)
+    assert api("/api/rule-detection/status?project=first")["excluded_files"] == ["scan.pdf"]
+    (workspace / "projects/first/guidelines/scan.pdf").unlink()
+    assert api("/api/rule-detection/status?project=first")["excluded_files"] == []
+
+
+def test_document_based_setup_proposal_waits_for_review(api, workspace):
+    import proposals
+
+    api("/api/project/create", {"name": "Proposal"})
+    rule = {"id": "R1", "name": "Receipt", "type_id": "ALL", "check": "visual", "status": "confirmed"}
+    api("/api/config/rules?project=proposal", {"value": [rule]}, method="PUT")
+    project_dir = workspace / "projects/proposal"
+    before_rules = (project_dir / "rules.json").read_bytes()
+    before_project = (project_dir / "project.json").read_bytes()
+    api("/api/guidelines/upload?project=proposal", {
+        "name": "request.txt", "data": base64.b64encode(b"Show the complete receipt.").decode()})
+    ids = proposals.propose("proposal", [{"kind": "rule", "target": "R1",
+        "changes": {"description": "Check the complete receipt."},
+        "reason": "Requested in request.txt, page 1.", "evidence": []}])
+    assert ids and len(api("/api/proposals?project=proposal")["changes"]) == 1
+    assert (project_dir / "rules.json").read_bytes() == before_rules
+    assert (project_dir / "project.json").read_bytes() == before_project
+
+
+def test_document_inspection_cache_reuses_poll_and_invalidates_changed_files(api, workspace, monkeypatch):
+    api("/api/project/create", {"name": "Cache"})
+    path = workspace / "projects/cache/guidelines/source.pdf"
+    path.write_bytes(b"old")
+    reads = []
+    def read_text(slug, name, pages):
+        reads.append(name)
+        return [{"page": 1, "text": "Readable"}]
+    monkeypatch.setattr(guidelines, "read_text", read_text)
+    first = guidelines.inspect_document("cache", "source.pdf")
+    assert guidelines.inspect_document("cache", "source.pdf") == first
+    assert reads == ["source.pdf"]
+    original = path.stat()
+    path.write_bytes(b"new")
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    second = guidelines.inspect_document("cache", "source.pdf")
+    assert second["digest"] != first["digest"]
+    assert len(reads) == 2
+    replacement = path.with_suffix(".tmp")
+    replacement.write_bytes(b"new")
+    os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+    os.replace(replacement, path)
+    assert guidelines.inspect_document("cache", "source.pdf") == second
+    assert len(reads) == 3
+    path.write_bytes(b"first")
+    def changing_text(slug, name, pages):
+        reads.append(name)
+        if path.read_bytes() == b"first":
+            path.write_bytes(b"second")
+        return [{"page": 1, "text": "Readable"}]
+    monkeypatch.setattr(guidelines, "read_text", changing_text)
+    stable = guidelines.inspect_document("cache", "source.pdf")
+    assert stable["digest"] == hashlib.sha256(b"second").hexdigest()
+    assert len(reads) == 5
+    api("/api/rule-detection/status?project=cache")
+    api("/api/rule-detection/status?project=cache")
+    assert len(reads) == 5
+
+
+def test_large_project_poll_does_not_evict_every_cached_document(api, workspace, monkeypatch):
+    api("/api/project/create", {"name": "Large"})
+    folder = workspace / "projects/large/guidelines"
+    for index in range(257):
+        (folder / f"document-{index:03}.pdf").write_bytes(b"synthetic")
+    guidelines._inspection_cache.clear()
+    reads = []
+    def read_text(slug, name, pages):
+        reads.append(name)
+        return [{"page": 1, "text": "Readable"}]
+    monkeypatch.setattr(guidelines, "read_text", read_text)
+    first = api("/api/rule-detection/status?project=large")
+    assert len(reads) == 256
+    assert first["uninspected_files"] == ["document-256.pdf"]
+    second = api("/api/rule-detection/status?project=large")
+    assert len(reads) == 256
+    assert second["uninspected_files"] == ["document-256.pdf"]
+    (folder / "document-000.pdf").unlink()
+    third = api("/api/rule-detection/status?project=large")
+    assert len(reads) == 257
+    assert third["uninspected_files"] == []
+    api("/api/rule-detection/status?project=large")
+    assert len(reads) == 257
+
+def complete_reading(slug, fields=None):
+    fields = {name: (value | {"unmarked_reason": "Synthetic reading"}
+                     if value.get("status") in {"found", "uncertain"} and not value.get("box") else value)
+              for name, value in (fields or {}).items()}
+    for field in expenses.active_fields(common.load_config(slug), "INVOICE"):
+        fields.setdefault(field["name"], {"value": None, "status": "not_found"})
+    return {"type_id": "INVOICE", "fields": fields}
 
 
 def test_new_project_guideline_requirement_survives_reload_and_upload(api, workspace):
@@ -99,7 +251,7 @@ def test_import_and_interrupted_upload_recover_guideline_requirement(api, worksp
 def test_incomplete_website_project_blocks_check_until_guideline_added(api):
     api("/api/project/create", {"name": "Needs guidelines", "require_guidelines": True})
     api("/api/invoices/upload?project=needs-guidelines", image_upload("receipt.png"))
-    draft = {"type_id": "INVOICE", "fields": {}}
+    draft = complete_reading("needs-guidelines")
     for action in (
         lambda: results.inspect("needs-guidelines", "receipt"),
         lambda: results.save("needs-guidelines", "receipt", draft),
@@ -132,7 +284,7 @@ def test_guideline_requirement_is_rechecked_before_save(api):
 def test_result_view_uses_separate_page_sets_for_recheck(api):
     api("/api/project/create", {"name": "Alpha"})
     api("/api/invoices/upload?project=alpha", image_upload("Receipt.png"))
-    draft = {"type_id": "INVOICE", "fields": {}}
+    draft = complete_reading("alpha")
     results.save("alpha", "receipt", draft)
     before = api("/api/result/receipt?project=alpha")
     results.save_review("alpha", "receipt", {"revision": before["revision"], "status": "confirmed"})
@@ -148,13 +300,12 @@ def test_result_view_uses_separate_page_sets_for_recheck(api):
 
 
 def test_review_targets_project_screen_was_opened_in(api):
-    draft = {"type_id": "INVOICE", "fields": {"total_amount": {"value": "15", "status": "found"}}}
     for slug in ("alpha", "beta"):
         api("/api/project/create", {"name": slug})
         config = api(f"/api/config?project={slug}")
         assert config["invoice_types"] and config["fields"] and config["rules"] == []
         api(f"/api/invoices/upload?project={slug}", image_upload("Receipt.png"))
-        results.save(slug, "receipt", draft)
+        results.save(slug, "receipt", complete_reading(slug, {"total_amount": {"value": "15", "status": "found"}}))
     api("/api/project/switch", {"slug": "alpha"})
     detail = api("/api/result/receipt?project=alpha")
     api("/api/project/switch", {"slug": "beta"})
@@ -165,9 +316,9 @@ def test_review_targets_project_screen_was_opened_in(api):
     approved = api("/api/result/receipt?project=alpha")
     assert approved["result"]["review"]["fields"] == {"total_amount": "18"}
     assert not api("/api/result/receipt?project=beta")["result"].get("review")
-    assert api(approved["marked_pdf_url"]).startswith(b"%PDF")
+    assert api(approved["marked_pdf_url"], {}, method="POST").startswith(b"%PDF")
     with pytest.raises(HTTPError, match="403"):
-        api(approved["marked_pdf_url"].replace("project=alpha", "project=beta"))
+        api(approved["marked_pdf_url"].replace("project=alpha", "project=beta"), {}, method="POST")
     alpha = api("/api/export/invoice/receipt?project=alpha")
     beta = api("/api/export/invoice/receipt?project=beta")
     assert alpha["confirmed_row"] == approved["confirmed_row"]
@@ -181,6 +332,117 @@ def test_review_targets_project_screen_was_opened_in(api):
         api("/api/export/invoice/receipt")
 
 
+def test_downloaded_pdf_reflects_current_coverage_without_replacing_confirmed_artifact(api, workspace, monkeypatch):
+    import invoice_pdf
+    api('/api/project/create', {'name': 'PDF coverage'})
+    slug = 'pdf-coverage'
+    api(f'/api/invoices/upload?project={slug}', image_upload('Receipt.png'))
+    results.save(slug, 'receipt', complete_reading(slug))
+    result_path = common.result_path(slug, 'receipt')
+    before_result = result_path.read_bytes()
+    detail = api(f'/api/export/invoice/receipt?project={slug}')
+    saved = Path(results.detail_state(slug, 'receipt')['marked_pdf'])
+    if not saved.is_absolute():
+        saved = workspace / saved
+    before_pdf = saved.read_bytes()
+    captured = []
+    original = invoice_pdf.create_invoice_pdf
+    def capture(result, items, images, target):
+        captured.append(result)
+        return original(result, items, images, target)
+    monkeypatch.setattr(invoice_pdf, 'create_invoice_pdf', capture)
+    assert api(detail['marked_pdf_url'], {}, method='POST').startswith(b'%PDF')
+    assert captured[-1]['coverage']['state'] == 'complete'
+    fields_path = common.project_dir(slug) / 'fields.json'
+    fields = common.load_json(fields_path)
+    fields.append({'id': 'NEW', 'type_id': 'INVOICE', 'name': 'extra', 'label': 'Extra'})
+    common.save_json(fields_path, fields)
+    rules_path = common.project_dir(slug) / 'rules.json'
+    rules = common.load_json(rules_path)
+    rules.append({'id': 'RNEW', 'type_id': 'INVOICE', 'name': 'New rule', 'status': 'confirmed',
+                  'check': 'visual', 'severity': 'error'})
+    common.save_json(rules_path, rules)
+    assert api(detail['marked_pdf_url'], {}, method='POST').startswith(b'%PDF')
+    assert captured[-1]['coverage']['state'] == 'incomplete'
+    assert 'extra' in captured[-1]['coverage']['unchecked_fields']
+    assert captured[-1]['status'] == 'needs a look'
+    assert captured[-1]['current_rule_count'] == 1
+    assert api(f'/api/export/invoice/receipt?project={slug}')['results']['has_applicable_rules'] is True
+    assert result_path.read_bytes() == before_result
+    assert saved.read_bytes() == before_pdf
+
+
+def test_historical_pdf_remains_available_when_source_is_missing(api):
+    api('/api/project/create', {'name': 'PDF fallback'})
+    slug = 'pdf-fallback'
+    api(f'/api/invoices/upload?project={slug}', image_upload('Receipt.png'))
+    results.save(slug, 'receipt', complete_reading(slug))
+    export = api(f'/api/export/invoice/receipt?project={slug}')
+    original_pdf = api(export['historical_marked_pdf_url'])
+    (common.project_dir(slug) / 'invoices' / 'receipt.png').unlink()
+    with pytest.raises(HTTPError, match='400') as error:
+        api(export['marked_pdf_url'], {}, method='POST')
+    assert 'Cannot create an up-to-date PDF' in json.load(error.value)['error']
+    assert api(export['historical_marked_pdf_url']) == original_pdf
+
+
+def test_missing_source_is_discoverable_and_historical_pdf_can_be_downloaded_in_browser(api):
+    playwright = pytest.importorskip('playwright.sync_api')
+    api('/api/project/create', {'name': 'PDF recovery'})
+    slug = 'pdf-recovery'
+    api(f'/api/invoices/upload?project={slug}', image_upload('Receipt.png'))
+    results.save(slug, 'receipt', complete_reading(slug))
+    before = results.detail_state(slug, 'receipt')
+    results.save_review(slug, 'receipt', {'status': 'confirmed', 'revision': before['revision']})
+    confirmed = results.detail_state(slug, 'receipt')
+    results.save(slug, 'receipt', complete_reading(slug, {'total_amount': {'value': '12', 'status': 'found'}}),
+                 intent='recheck', expected_revision=confirmed['revision'])
+    saved_result = common.result_path(slug, 'receipt').read_bytes()
+    historical = api(f'/api/export/invoice/receipt?project={slug}')['historical_marked_pdf_url']
+    original_pdf = api(historical)
+    (common.project_dir(slug) / 'invoices' / 'receipt.png').unlink()
+    rows = api(f'/api/invoices?project={slug}')
+    assert len(rows) == 1 and rows[0]['source_missing'] is True
+    http = server.ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+    thread = threading.Thread(target=http.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as browser_api:
+            try:
+                browser = browser_api.chromium.launch()
+            except playwright.Error as error:
+                if "Executable doesn't exist" in str(error):
+                    pytest.skip('Playwright Chromium is not installed')
+                raise
+            page = browser.new_page(accept_downloads=True)
+            page.add_init_script("localStorage.setItem('workspace-language', 'en')")
+            page.goto(f'http://127.0.0.1:{http.server_port}/', wait_until='networkidle')
+            page.get_by_text('Original invoice missing; saved result available').click()
+            page.get_by_text('The original invoice is missing.', exact=False).wait_for()
+            page.get_by_text('Recheck awaiting review').wait_for()
+            page.get_by_text('Inspect pending evidence and explanations').click()
+            page.get_by_text('Restore the original invoice before accepting', exact=False).wait_for()
+            assert page.get_by_role('button', name='Accept and confirm').count() == 0
+            assert page.get_by_role('button', name='Discard pending change').count() == 0
+            assert page.get_by_role('button', name='Continue draft').count() == 0
+            assert page.get_by_role('button', name='Confirm review').count() == 0
+            page.get_by_role('button', name='Expense allocation', exact=True).click()
+            assert page.get_by_role('button', name='Add line', exact=True).is_disabled()
+            page.locator('#invoice-detail').get_by_role('button', name='Export').click()
+            page.get_by_text('This previous PDF is historical', exact=False).wait_for()
+            with page.expect_download() as downloaded:
+                page.get_by_role('link', name='Download previous PDF').click()
+            assert Path(downloaded.value.path()).read_bytes() == original_pdf
+            page.reload(wait_until='networkidle')
+            page.get_by_text('Original invoice missing; saved result available').wait_for()
+            assert common.result_path(slug, 'receipt').read_bytes() == saved_result
+            browser.close()
+    finally:
+        http.shutdown()
+        thread.join(timeout=3)
+        http.server_close()
+
+
 def test_invoice_export_publishes_effective_findings_and_saved_values(api):
     api("/api/project/create", {"name": "Alpha"})
     common.save_json(common.project_dir("alpha") / "rules.json", [
@@ -188,7 +450,7 @@ def test_invoice_export_publishes_effective_findings_and_saved_values(api):
          "check": "required", "field": "supplier"},
     ])
     api("/api/invoices/upload?project=alpha", image_upload("Receipt.png"))
-    initial = {"type_id": "INVOICE", "fields": {"supplier": {"value": "Original", "status": "found"}}}
+    initial = complete_reading("alpha", {"supplier": {"value": "Original", "status": "found"}})
     results.save("alpha", "receipt", initial)
     review_url = "/api/result/receipt/review?project=alpha"
     export_url = "/api/export/invoice/receipt?project=alpha"
@@ -201,8 +463,8 @@ def test_invoice_export_publishes_effective_findings_and_saved_values(api):
     assert draft["confirmed_row"] is None
     assert draft["results"]["review_status"] == "draft"
     assert draft["results"]["findings"] == [{"id": "R1", "name": "Supplier present", "outcome": "failed", "reason": reason}]
-    assert draft["results"]["fields"] == [{"id": "supplier", "name": "Supplier", "value": value, "status": "found",
-                                            "corrected": True}]
+    assert next(f for f in draft["results"]["fields"] if f["id"] == "supplier") == {
+        "id": "supplier", "name": "Supplier", "value": value, "status": "found", "corrected": True}
 
     api(review_url, review | {"status": "confirmed", "revision": results.detail_state("alpha", "receipt")["revision"]})
     confirmed = api(export_url)
@@ -692,10 +954,10 @@ def test_config_lists_export_keys_and_standard_fields_without_writing_them(api):
 
 def checked_invoice(api, slug, total="1.311.914", currency="XAF"):
     api(f"/api/invoices/upload?project={slug}", image_upload("Factura.png"))
-    draft = {"type_id": "INVOICE", "fields": {
+    draft = complete_reading(slug, {
         "supplier": {"value": "Proveedor Ejemplo SL", "status": "found"},
         "total_amount": {"value": total, "status": "found"},
-        "currency": {"value": currency, "status": "found"}}}
+        "currency": {"value": currency, "status": "found"}})
     results.save(slug, "factura", draft)
 
 

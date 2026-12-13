@@ -7,9 +7,26 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import common
+import backup
 import detect_rules
 import rules
 from project import create
+
+
+def test_detection_start_during_maintenance_fails_without_project_writes(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
+    slug = create("Maintenance", None)
+    project = common.project_dir(slug)
+    (project / "guidelines" / "source.txt").write_text("Include the date.", encoding="utf-8")
+    monkeypatch.setattr(detect_rules.shutil, "which", lambda name: "/fake/codex")
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    before_dirs = {p.relative_to(project) for p in project.rglob("*") if p.is_dir()}
+    with backup.detection_guard(tmp_path):
+        with pytest.raises(common.WorkspaceError, match="maintenance is in progress"):
+            detect_rules.start(slug)
+        assert {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+        assert {p.relative_to(project) for p in project.rglob("*") if p.is_dir()} == before_dirs
+    assert not (project / "work" / "rule-detection-queued.json").exists()
 
 
 def test_manual_proposals_report_matches_across_statuses_and_batch(tmp_path, monkeypatch):
@@ -53,6 +70,37 @@ def test_detection_validates_citations_and_reserves_project(tmp_path, monkeypatc
     rule = common.load_config(slug)["rules"][0]
     assert rule["status"] == "proposed"
     assert rule["source"] == "source.txt, page 1"
+
+
+def test_detection_skips_scans_and_never_changes_confirmed_setup(tmp_path, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(common, "PROJECTS", tmp_path / "projects")
+    slug = create("Documents", None)
+    directory = common.project_dir(slug)
+    (directory / "guidelines" / "readable.txt").write_text("Include the date.", encoding="utf-8")
+    Image.new("RGB", (40, 40), "white").save(directory / "guidelines" / "scan.pdf", "PDF")
+    before_project = (directory / "project.json").read_bytes()
+    before_rules = (directory / "rules.json").read_bytes()
+    monkeypatch.setattr(detect_rules.shutil, "which", lambda name: "/fake/codex")
+
+    class Completed:
+        returncode = 0
+
+    def run(args, **kwargs):
+        assert "readable.txt" in kwargs["input"]
+        assert "scan.pdf" not in kwargs["input"]
+        Path(args[args.index("-o") + 1]).write_text('{"rules": []}')
+        return Completed()
+
+    monkeypatch.setattr(detect_rules.subprocess, "run", run)
+    reservation = detect_rules._reservation(slug)
+    detect_rules._running.add(slug)
+    detect_rules._run(slug, reservation)
+    assert detect_rules.status(slug)["status"] == "completed"
+    assert detect_rules.status(slug)["excluded_files"] == ["scan.pdf"]
+    assert (directory / "project.json").read_bytes() == before_project
+    assert (directory / "rules.json").read_bytes() == before_rules
 
 
 def test_detection_recovers_interrupted_job(tmp_path, monkeypatch):

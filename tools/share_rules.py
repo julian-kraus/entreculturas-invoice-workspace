@@ -65,6 +65,15 @@ def fingerprint(rule: dict) -> str:
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def allocate_rule_id(taken: set[str]) -> str:
+    number = 1
+    while f"P{number:03d}" in taken:
+        number += 1
+    identifier = f"P{number:03d}"
+    taken.add(identifier)
+    return identifier
+
+
 def import_rules(slug: str, path: Path) -> dict:
     payload = read_archive(path)
     with review_lock(slug):
@@ -98,11 +107,7 @@ def import_rules(slug: str, path: Path) -> dict:
             if key in known:
                 skipped += 1
                 continue
-            number = 1
-            while f"P{number:03d}" in taken:
-                number += 1
-            identifier = f"P{number:03d}"
-            taken.add(identifier)
+            identifier = allocate_rule_id(taken)
             known.add(key)
             proposed = {k: rule[k] for k in RULE_KEYS if k in rule}
             proposed.update({"id": identifier, "status": "proposed", "proposed_by": "shared rules",
