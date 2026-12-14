@@ -17,13 +17,14 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import tempfile
 import webbrowser
 from copy import deepcopy
 from contextlib import ExitStack
 import sys
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer as BaseThreadingHTTPServer
 from pathlib import Path
 from threading import RLock
 from urllib.error import URLError
@@ -37,6 +38,7 @@ import results as result_store  # noqa: E402
 import deletion  # noqa: E402
 import detect_rules  # noqa: E402
 import feedback  # noqa: E402
+import guidelines  # noqa: E402
 from common import (  # noqa: E402
     INVOICE_SUFFIXES, PROJECTS, WorkspaceError, ambiguous_invoice_ids, check_id, describe_changes, selected_project, existing_project, invoice_display_name, invoice_files, list_projects,
     load_config, load_json, log, now_iso, project_dir, read_history, result_path, retired_ids, retired_invoice_ids, save_json,
@@ -44,14 +46,14 @@ from common import (  # noqa: E402
 )
 from export import (  # noqa: E402
     apply_export_edits, available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
-    read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
+    read_layout_file, save_layouts, spreadsheet_row, to_csv, to_tsv, to_xlsx, validate_layout,
 )
 from expenses import (  # noqa: E402
     DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
 )
-from marks import mark_is_hidden, marks_for  # noqa: E402
+from marks import draw as draw_marked, mark_is_hidden, marks_for  # noqa: E402
 from pages import render  # noqa: E402
-from project import create, export_setup, import_setup, project_summary  # noqa: E402
+from project import apply_setup_merge, create, export_setup, import_setup, preview_setup_merge, project_summary  # noqa: E402
 from proposals import decide as decide_proposal, feedback_summary, pending as pending_proposals  # noqa: E402
 from report import build as build_report, build_setup, invoice_results, register_row  # noqa: E402
 from review_lock import review_lock  # noqa: E402
@@ -85,7 +87,23 @@ def checked_export_layout(slug: str, body: dict) -> dict:
 def invoice_list(slug: str) -> list[dict]:
     items = []
     ambiguous = ambiguous_invoice_ids(slug)
-    for invoice_id, path in invoice_files(slug).items():
+    config = load_config(slug)
+    files = invoice_files(slug)
+    # Keep recoverable saved results discoverable even if their source was
+    # moved or lost. Ignore metadata and malformed filenames in results/.
+    results_dir = project_dir(slug) / "results"
+    orphan_ids = set()
+    for candidate in results_dir.glob("*.json"):
+        try:
+            invoice_id = check_id(candidate.stem, "invoice")
+            if invoice_id not in files:
+                saved = load_json(candidate)
+                if isinstance(saved, dict) and saved.get("invoice") == invoice_id:
+                    orphan_ids.add(invoice_id)
+        except (ValueError, OSError, WorkspaceError):
+            continue
+    for invoice_id in sorted(set(files) | orphan_ids):
+        path = files.get(invoice_id)
         result_file = result_path(slug, invoice_id)
         try:
             stored = load_json(result_file)
@@ -95,12 +113,14 @@ def invoice_list(slug: str) -> list[dict]:
         except (ValueError, OSError):
             stored = None
             result_error = True
-        result = result_store.record_for_display(stored) if stored else None
+        result = result_store.current_display(stored, config) if stored else None
         review = (result or {}).get("review") or {}
         candidate = (stored or {}).get("pending_recheck") or {}
         items.append({
-            "id": invoice_id, "file": invoice_display_name(slug, invoice_id, source=path),
-            "revision": result_store.revision(result) if result else None,
+            "id": invoice_id, "file": invoice_display_name(slug, invoice_id, source=path) if path else
+                ((result or {}).get("display_file") or (result or {}).get("file") or invoice_id),
+            "source_missing": path is None,
+            "revision": result_store.revision(stored) if stored else None,
             "pending_recheck": candidate.get("revision"),
             "candidate_origin": candidate.get("origin"),
             "has_result": result_file.exists(),
@@ -108,6 +128,7 @@ def invoice_list(slug: str) -> list[dict]:
             "identity_error": invoice_id in ambiguous,
             "review_status": review.get("status"),
             "status": (result or {}).get("status", "not checked"),
+            "coverage": (result or {}).get("coverage"),
             "checked_at": (result or {}).get("checked_at"),
             "summary": (result or {}).get("summary", ""),
             "reviewed": review.get("status") == "confirmed",
@@ -260,6 +281,54 @@ def save_upload(folder: Path, body: dict, allowed: set[str], slug: str | None = 
         staged.unlink(missing_ok=True)
 
 
+# These are the agreed main-workflow errors. Other tool errors stay in English.
+SERVER_ERROR_KEYS = (
+    "server_project_name", "server_file_empty", "server_file_large",
+    "server_file_unreadable", "server_setup_changed", "server_review_pending",
+    "server_invoice_unchecked", "server_result_changed", "server_review_action",
+    "server_export_format", "server_export_layout_changed", "server_rule_changed",
+    "server_select_review", "server_delete_changed", "server_delete_ack",
+    "server_export_layouts_changed", "server_starting_setup", "server_file_type",
+    "server_project_duplicate", "server_project_information", "server_finding_reason",
+    "server_proposal_changed", "server_proposal_decided", "server_proposal_item_changed",
+    "server_export_table_stale",
+)
+_LOCALE_DIR = Path(__file__).resolve().parent / "locales"
+_SERVER_CATALOGS = {lang: json.loads((_LOCALE_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+                    for lang in ("en", "es")}
+
+
+def translate_server_error(message: str, language: str) -> str:
+    if language != "es":
+        return message
+    for key in SERVER_ERROR_KEYS:
+        template = _SERVER_CATALOGS["en"][key]
+        parts = re.split(r"(\{\w+\})", template)
+        names = [part[1:-1] for part in parts if re.fullmatch(r"\{\w+\}", part)]
+        pattern = "".join("(.*?)" if re.fullmatch(r"\{\w+\}", part) else re.escape(part)
+                          for part in parts)
+        match = re.fullmatch(pattern, message, flags=re.DOTALL)
+        if match:
+            return _SERVER_CATALOGS["es"][key].format(**dict(zip(names, match.groups())))
+    return message
+
+MUTATING_DOWNLOADS = frozenset({"/api/export/rules.zip", "/api/export/setup.json",
+                                "/api/export/feedback.json", "/api/exports/download",
+                                "/api/exports/layout-file"})
+
+
+def is_current_pdf_export(path: str) -> bool:
+    return (path.startswith("/api/export/marked-pdf/") or
+            path.startswith("/api/export/invoice-pdf/") or
+            (path.startswith("/api/export/invoice/") and path.endswith("/pdf")))
+
+
+class ThreadingHTTPServer(BaseThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.session_token = secrets.token_urlsafe(32)
+        super().__init__(*args, **kwargs)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "InvoiceWorkspace/1"
 
@@ -268,6 +337,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- responses ---------------------------------------------------------
     def send_json(self, data, status=HTTPStatus.OK):
+        language = self.headers.get("X-Workspace-Language", "en")
+        if isinstance(data, dict):
+            data = dict(data)
+            if isinstance(data.get("error"), str):
+                data["error"] = translate_server_error(data["error"], language)
+            if isinstance(data.get("results"), list):
+                data["results"] = [
+                    {**item, "error": translate_server_error(item["error"], language)}
+                    if isinstance(item, dict) and isinstance(item.get("error"), str) else item
+                    for item in data["results"]
+                ]
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -281,7 +361,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "File not found."}, HTTPStatus.NOT_FOUND)
         data = path.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        if path.suffix == ".md":
+            content_type = "text/markdown; charset=utf-8"
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         if download:
@@ -308,11 +391,11 @@ class Handler(BaseHTTPRequestHandler):
         """The saved layout and the invoice selection named in the address."""
         layout = find_layout(slug, self.query_value("layout") or "")
         selection = make_selection(self.query_value("invoices"), self.query_value("type"),
-                                   self.query_value("from"), self.query_value("to"))
+                                   self.query_value("from"), self.query_value("to"), self.query_value("include_drafts"))
         return layout, selection
 
     def read_body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        length = int((self.headers.get("Content-Length") or "0").lstrip("0") or "0")
         if length > MAX_BODY:
             raise WorkspaceError("The file is too large (40 MB at most).")
         raw = self.rfile.read(length) if length else b"{}"
@@ -326,7 +409,46 @@ class Handler(BaseHTTPRequestHandler):
 
     def guard(self, action):
         try:
-            path = urlparse(self.path).path
+            port = self.server.server_port
+            hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+            origins = {f"http://{host}" for host in hosts}
+            host = self.headers.get_all("Host", [])
+            origin = self.headers.get_all("Origin", [])
+            if len(host) != 1 or host[0] not in hosts or len(origin) > 1 or (origin and origin[0] not in origins):
+                self.close_connection = True
+                return self.send_json({"error": "Request context is not allowed."}, HTTPStatus.FORBIDDEN)
+            path = unquote(urlparse(self.path).path)
+            if self.command == "GET" and is_current_pdf_export(path):
+                return self.send_json({"error": "Use an authenticated request to create a PDF."}, HTTPStatus.METHOD_NOT_ALLOWED)
+            tokens = (self.headers.get_all("X-Workspace-Token", [])
+                      + self.headers.get_all("X-Session-Token", []))
+            authorized = (origin == [f"http://{host[0]}"] and len(tokens) == 1
+                          and tokens[0].isascii()
+                          and secrets.compare_digest(tokens[0], self.server.session_token))
+            self.authorized = authorized
+            if self.command in ("POST", "PUT") or (self.command == "GET" and path in MUTATING_DOWNLOADS):
+                if not authorized:
+                    self.close_connection = True
+                    return self.send_json({"error": "The workspace was restarted. Reload the page."}, HTTPStatus.FORBIDDEN)
+            if self.command in ("POST", "PUT"):
+                lengths = self.headers.get_all("Content-Length", [])
+                if self.headers.get_all("Transfer-Encoding", []):
+                    status, message = HTTPStatus.BAD_REQUEST, "Transfer encoding is not supported."
+                elif not lengths:
+                    status, message = HTTPStatus.LENGTH_REQUIRED, "Content length is required."
+                elif len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+                    status, message = HTTPStatus.BAD_REQUEST, "Invalid content length."
+                elif (len(lengths[0].lstrip("0")) > len(str(MAX_BODY))
+                      or int(lengths[0].lstrip("0") or "0") > MAX_BODY):
+                    status, message = HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "The file is too large (40 MB at most)."
+                elif int(lengths[0].lstrip("0") or "0") and (len(self.headers.get_all("Content-Type", [])) != 1
+                        or self.headers.get_content_type() != "application/json"):
+                    status, message = HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content type must be application/json."
+                else:
+                    status = None
+                if status is not None:
+                    self.close_connection = True
+                    return self.send_json({"error": message}, status)
             if (self.command == "GET" and path != "/api/rule-detection/status"
                     and (path.startswith("/api/") or path.startswith("/files/"))):
                 values = parse_qs(urlparse(self.path).query).get("project")
@@ -374,10 +496,27 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(url.path)
         query = parse_qs(url.query)
         if path in ("/", "/index.html"):
-            return self.send_file(APP / "index.html")
-        if path in ("/app.js", "/app.css", "/workspace.js", "/invoice-review.js", "/project-setup.js",
+            data = (APP / "index.html").read_bytes().replace(b"<!-- SESSION_TOKEN -->",
+                (f'<meta name="workspace-token" content="{self.server.session_token}">'
+                 f'<meta name="session-token" content="{self.server.session_token}">').encode())
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Content-Security-Policy", "frame-ancestors 'self'")
+            self.end_headers()
+            self.wfile.write(data)
+            return None
+        if path in ("/app.js", "/app.css", "/i18n.js", "/locales/en.json", "/locales/es.json", "/workspace.js", "/invoice-review.js", "/project-setup.js",
                     "/workspace-tools.js", "/workspace-exports.js", "/invoice-rules-status.js", "/export-layouts.js"):
             return self.send_file(APP / path.lstrip("/"))
+        if path == "/guide/readme":
+            return self.send_file(APP.parent / "README.md")
+        if path in ("/guide/en.md", "/guide/es.md", "/guide/images/review-en.png", "/guide/images/review-es.png"):
+            return self.send_file(APP.parent / path.lstrip("/"))
+        if path.startswith("/locales/"):
+            return self.send_json({"error": "Not found."}, HTTPStatus.NOT_FOUND)
         if path.startswith("/files/"):
             target = (ROOT / path[len("/files/"):]).resolve()
             if not target.is_relative_to(PROJECTS.resolve()):
@@ -390,17 +529,49 @@ class Handler(BaseHTTPRequestHandler):
                 current = selected_project()
             except WorkspaceError:
                 current = None
+            def summary(slug):
+                if self.authorized:
+                    return project_summary(slug)
+                config = load_config(slug)
+                invoices = invoice_files(slug)
+                guidelines = project_dir(slug) / "guidelines"
+                has_guidelines = guidelines.is_dir() and any(
+                    p.is_file() and not p.name.startswith(".") for p in guidelines.iterdir())
+                return {"slug": slug, "name": config["project"].get("name", slug),
+                        "invoices": len(invoices),
+                        "checked": sum(result_path(slug, i).exists() for i in invoices),
+                        "rules_confirmed": sum(1 for r in config["rules"] if r.get("status") == "confirmed" and r.get("enabled", True)),
+                        "rules_proposed": sum(1 for r in config["rules"] if r.get("status") == "proposed"),
+                        "guidelines_required": (project_dir(slug) / ".guidelines-required").exists() and not has_guidelines}
             return self.send_json({"current": current,
-                                   "projects": [project_summary(p["slug"]) for p in list_projects()]})
+                                   "projects": [summary(p["slug"]) for p in list_projects()]})
         if path == "/api/settings":
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path in {
+        invoice_pdf_export = "/api/export/invoice-pdf/"
+        marked_export = "/api/export/marked-pdf/"
+        slug = self.scoped_project(required=path.startswith((invoice_export, invoice_pdf_export, marked_export)) or path in {
             "/api/rule-detection/status", "/api/delete/impact", "/api/export/feedback",
             "/api/export/feedback.json", "/api/feedback/summary"})
         if path == "/api/rule-detection/status":
-            return self.send_json(detect_rules.status(slug))
+            state = detect_rules.status(slug)
+            folder = guidelines.folder(slug)
+            files = [p for p in sorted(folder.glob("*")) if p.is_file() and p.suffix.lower() in GUIDELINE_SUFFIXES]
+            names = {p.name for p in files}
+            guidelines.retain_inspections(slug, names)
+            inspection = {p.name: guidelines.inspect_document(slug, p.name, allow_overflow=False) for p in files}
+            unreadable = {p.name for p in files if inspection[p.name]["analysis"] == "stored_only"}
+            state["uninspected_files"] = [p.name for p in files if inspection[p.name]["analysis"] == "unverified"]
+            # A file excluded by the last run remains excluded even if its contents
+            # have since become readable; another run is required to include it.
+            state["excluded_files"] = sorted(unreadable | (set(state.get("excluded_files", [])) & names))
+            if state.get("status") == "completed":
+                analyzed = state.get("analyzed_digests", {})
+                state["pending_files"] = [p.name for p in files if p.name not in state["excluded_files"]
+                                          and p.name not in state["uninspected_files"]
+                                          and inspection[p.name]["digest"] != analyzed.get(p.name)]
+            return self.send_json(state)
         if path == "/api/delete/impact":
             kind, item_id = (query.get(key) or [None] for key in ("kind", "id"))
             if len(kind) != 1 or len(item_id) != 1:
@@ -430,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                 candidate["marks"] = visible_marks(slug, candidate["result"])
                 candidate["pages"], candidate["pages_error"] = page_images(slug, invoice_id, candidate["result"])
             pdf = detail.get("marked_pdf")
-            url = file_url(pdf, slug, download=True) if pdf else None
+            url = f"{marked_export}{quote(slug)}/{quote(invoice_id)}?{urlencode({'project': slug})}" if pdf else None
             pages, pages_error = page_images(slug, invoice_id, result)
             return self.send_json({**detail, "marked_pdf": url, "marked_pdf_url": url,
                                    "pages": pages, "pages_error": pages_error,
@@ -440,6 +611,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
         if path == "/api/export/feedback":
             return self.send_json(feedback_summary(slug))
+        if path.startswith(invoice_pdf_export) or (path.startswith(invoice_export) and path.endswith("/pdf")):
+            invoice_path = (path.removeprefix(invoice_pdf_export) if path.startswith(invoice_pdf_export)
+                            else path.removeprefix(invoice_export).removesuffix("/pdf"))
+            invoice_id = check_id(invoice_path, "invoice")
+            path = f"{marked_export}{quote(slug)}/{quote(invoice_id)}"
         if path.startswith(invoice_export):
             invoice_id = check_id(path.removeprefix(invoice_export), "invoice")
             detail = result_store.detail_state(slug, invoice_id)
@@ -447,12 +623,35 @@ class Handler(BaseHTTPRequestHandler):
             pdf = detail["marked_pdf"]
             target = (ROOT / pdf).resolve() if pdf else None
             has_marked_pdf = target is not None and target.is_relative_to(project_dir(slug).resolve()) and target.is_file()
+            source_available = invoice_id in invoice_files(slug)
             return self.send_json({
-                "marked_pdf_url": file_url(target, slug, download=True) if has_marked_pdf else None,
+                "marked_pdf_url": f"{marked_export}{quote(slug)}/{quote(invoice_id)}?{urlencode({'project': slug})}" if result and source_available else None,
+                "historical_marked_pdf_url": file_url(target, slug, download=True) if has_marked_pdf else None,
+                "source_available": source_available,
                 "confirmed_row": detail["confirmed_row"],
-                "register_row": register_row(result, load_config(slug)) if detail["confirmed_row"] is not None else None,
+                "confirmed_row_tsv": spreadsheet_row(detail["confirmed_row"]) if detail["confirmed_row"] is not None else None,
+                "register_row": spreadsheet_row(register_row(result, load_config(slug))) if detail["confirmed_row"] is not None else None,
                 "results": invoice_results(slug, invoice_id, result) if result else None,
             })
+        if path.startswith(marked_export):
+            parts = path.removeprefix(marked_export).split("/")
+            if len(parts) != 2 or parts[0] != slug:
+                return self.send_json({"error": "File belongs to another project."}, HTTPStatus.FORBIDDEN)
+            invoice_id = check_id(parts[1], "invoice")
+            result = result_store.detail_state(slug, invoice_id)["result"]
+            if not result:
+                raise WorkspaceError("This invoice has not been checked yet.")
+            directory = work_dir(slug, invoice_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            # The request guard holds the project review lock across rendering and
+            # reading. Keep this transient output separate from the confirmed PDF.
+            with tempfile.TemporaryDirectory(prefix="export-", dir=directory) as temporary:
+                try:
+                    draw_marked(slug, invoice_id, result=result, out_dir=Path(temporary), save_pages=False)
+                except WorkspaceError as error:
+                    raise WorkspaceError(f"Cannot create an up-to-date PDF. Restore the original invoice pages and try again. {error}") from error
+                data = (Path(temporary) / f"{invoice_id}-marked.pdf").read_bytes()
+            return self.send_bytes(data, "application/pdf", f"{invoice_id}-marked.pdf")
         if path == "/api/export/rules.zip":
             data = export_rule_archive(slug)
             self.send_response(HTTPStatus.OK)
@@ -487,10 +686,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(preview(export_table(slug, layout, selection)))
         if path == "/api/exports/download":
             kind = self.query_value("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             layout, selection = self.export_request(slug)
             table = export_table(slug, layout, selection)
+            if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             if kind == "xlsx":
                 self.send_bytes(to_xlsx(table, layout["name"]),
@@ -498,7 +702,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(to_csv(table), "text/csv; charset=utf-8", name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind, "rows": len(table["rows"]),
-                                                     "invoices": table["invoices"]})
+                                                     "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/layout-file":
             layout = find_layout(slug, self.query_value("layout") or "")
@@ -514,6 +718,12 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self):
         path = unquote(urlparse(self.path).path)
         body = self.read_body()
+        if is_current_pdf_export(path):
+            slug = self.scoped_project(required=True)
+            with SETUP_WRITE_LOCK, review_lock(slug):
+                return self._get()
+        if path in MUTATING_DOWNLOADS and path != "/api/exports/download":
+            return self._get()
         if path == "/api/rule-detection/start":
             return self.send_json(detect_rules.start(self.scoped_project(required=True)))
         if path == "/api/rule-detection/dismiss":
@@ -541,6 +751,12 @@ class Handler(BaseHTTPRequestHandler):
             set_current_project(slug)
             return self.send_json({"current": slug})
         slug = self.scoped_project(required=True)
+        if path in ("/api/project/setup-merge/preview", "/api/setup-merge/preview"):
+            with SETUP_WRITE_LOCK:
+                return self.send_json(preview_setup_merge(slug, body.get("setup")))
+        if path in ("/api/project/setup-merge/apply", "/api/setup-merge/apply"):
+            with SETUP_WRITE_LOCK:
+                return self.send_json(apply_setup_merge(slug, body.get("setup"), body.get("snapshot"), who="staff"))
         if path == "/api/delete":
             with SETUP_WRITE_LOCK:
                 return self.send_json(deletion.delete(slug, body.get("kind"), body.get("id"),
@@ -563,22 +779,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/exports/rows":
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = preview(export_table(slug, layout, body.get("selection") or {}))
+                table = preview(export_table(slug, layout, body.get("selection", {})))
             return self.send_json(table)
         if path == "/api/exports/download":
             kind = body.get("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = export_table(slug, layout, body.get("selection") or {})
+                table = export_table(slug, layout, body.get("selection", {}))
                 apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
+            if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             data = to_xlsx(table, layout["name"]) if kind == "xlsx" else to_csv(table)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"
             self.send_bytes(data, mime, name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
-                                                       "rows": len(table["rows"]), "invoices": table["invoices"]})
+                                                       "rows": len(table["rows"]), "invoices": table["invoices"],
+                                                       "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/import":
             return self.send_json(read_layout_file(body.get("file"), load_layouts(slug), load_config(slug)))
@@ -596,7 +818,8 @@ class Handler(BaseHTTPRequestHandler):
                 upload = save_upload(project_dir(slug) / "guidelines", body, GUIDELINE_SUFFIXES)
                 (project_dir(slug) / ".guidelines-required").unlink(missing_ok=True)
                 log(slug, "staff", "guideline added", {"file": upload["stored_file"]})
-            return self.send_json({"file": upload["stored_file"]})
+            return self.send_json({"file": upload["stored_file"],
+                                   "analysis": guidelines.inspect_document(slug, upload["stored_file"])["analysis"]})
         if path.startswith("/api/result/") and path.endswith("/review"):
             invoice_id = check_id(path.split("/")[3], "invoice")
             return self.send_json({"result": result_store.save_review(slug, invoice_id, body)})

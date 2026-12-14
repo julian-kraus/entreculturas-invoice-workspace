@@ -2,6 +2,7 @@
 /projects/
 workspace.json
 /assistant-settings.local.json
+/backups/
 
 __pycache__/
 *.pyc

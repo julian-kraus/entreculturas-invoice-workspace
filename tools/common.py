@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import os
 import re
 import tempfile
@@ -220,11 +221,14 @@ def _load_config(slug: str) -> dict:
     }
 
 
+HISTORY_LOCK = threading.RLock()
+
+
 def log(slug: str, who: str, action: str, detail: dict | None = None) -> None:
     entry = {"at": now_iso(), "who": who, "action": action, "detail": detail or {}}
     path = project_dir(slug) / "history.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
+    with HISTORY_LOCK, path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 

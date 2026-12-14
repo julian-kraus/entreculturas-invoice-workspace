@@ -163,7 +163,7 @@ def test_each_computed_source(ex):
     got = dict(zip(COMPUTED, row))
     assert got == {"order_number": "1", "total_eur": "2000,00", "imputed_eur": "1000,00", "share_percent": "50%",
                    "funder_amount": "750,00", "other_amount": "250,00", "payment": "05/03/2025, transferencia",
-                   "budget_line": "A.6", "type_name": "Suministros", "status": "passes"}
+                   "budget_line": "A.6", "type_name": "Suministros", "status": "passes, coverage unknown"}
 
 
 def test_blank_and_constant_sources(ex):
@@ -335,23 +335,22 @@ def test_unknown_invoice_id_is_an_error(ex):
 
 # -- TSV, CSV and Excel ------------------------------------------------------------
 
-def test_tsv_has_header_crlf_and_sanitized_cells(ex):
+def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
     item = res("f-1", expense_description="Material\tde oficina\nsegunda línea")
     lay = layout(("Proveedor", "field:supplier"), ("Concepto", "field:description"),
                  ("Total EUR", "computed:total_eur"))
     table = ex.build_table(config(), [item], lay, {})
     text = ex.to_tsv(table, header=True)
-    assert "\r\n" in text
-    assert "\n" not in text.replace("\r\n", "")
-    lines = text.rstrip("\r\n").split("\r\n")
-    assert lines[0] == "Proveedor\tConcepto\tTotal EUR"
-    assert len(lines) == 2
-    supplier, description, total = lines[1].split("\t")
+    assert text.endswith("\r\n")
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t"))
+    assert rows[0] == ["Proveedor", "Concepto", "Total EUR"]
+    assert len(rows) == 2
+    supplier, description, total = rows[1]
     assert supplier == "Proveedor Ejemplo SL" and total == "2000,00"
-    assert "\t" not in description and "\n" not in description and "\r" not in description
-    assert re.fullmatch(r"Material de oficina\s?segunda línea", description.replace("  ", " "))
+    assert description == "Material\tde oficina\nsegunda línea"
     rows_only = ex.to_tsv(table, header=False)
-    assert rows_only.rstrip("\r\n").split("\r\n") == lines[1:]
+    assert rows_only.endswith("\r\n")
+    assert list(csv.reader(io.StringIO(rows_only, newline=""), delimiter="\t")) == rows[1:]
 
 
 def test_issue5_scenario_three_confirmed_one_split_plus_one_unconfirmed(ex):
@@ -519,7 +518,10 @@ def add_invoice(slug, invoice_id, type_id="INVOICE", confirm=True, lines=None, n
     if type_id == "VIA":
         values = {VIA_NAMES[k]: v for k, v in values.items()}
     values |= extra
-    draft = {"type_id": type_id, "fields": {k: {"value": v, "status": "found"} for k, v in values.items() if v is not None}}
+    draft = {"type_id": type_id, "fields": {k: {"value": v, "status": "found", "unmarked_reason": "Synthetic reading"} for k, v in values.items() if v is not None}}
+    from expenses import active_fields
+    for field in active_fields(common.load_config(slug), type_id):
+        draft["fields"].setdefault(field["name"], {"value": None, "status": "not_found"})
     results.save(slug, invoice_id, draft)
     if confirm:
         body = {"status": "confirmed", "revision": results.detail_state(slug, invoice_id)["revision"]}
@@ -553,29 +555,43 @@ class Response:
 
 
 @pytest.fixture
-def http(workspace):
+def http(workspace, request):
     httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
 
-    def call(path, data=None, method=None, query=None):
+    def close_server():
+        httpd.shutdown()
+        thread.join(timeout=3)
+        httpd.server_close()
+
+    request.addfinalizer(close_server)
+    origin = f"http://127.0.0.1:{httpd.server_port}"
+    with urlopen(origin + "/", timeout=10) as response:
+        page = response.read().decode("utf-8")
+    token_match = re.search(r'<meta\s+name="workspace-token"\s+content="([^"]+)"', page)
+    assert token_match, "The workspace page must expose its session token"
+    token = token_match.group(1)
+
+    def call(path, data=None, method=None, query=None, send_origin=None):
         if query:
             path += ("&" if "?" in path else "?") + urlencode(query)
         raw = json.dumps(data).encode() if data is not None else None
-        request = Request(f"http://127.0.0.1:{httpd.server_port}{path}", data=raw, method=method,
-                          headers={"Content-Type": "application/json"})
+        # Browsers send Origin on same-origin POST and PUT but not on GET.
+        # send_origin=True imitates a local client that is not a browser.
+        if send_origin is None:
+            send_origin = (method or ("POST" if raw is not None else "GET")) != "GET"
+        headers = {"Content-Type": "application/json", "X-Workspace-Token": token}
+        if send_origin:
+            headers["Origin"] = origin
+        request = Request(f"http://127.0.0.1:{httpd.server_port}{path}", data=raw, method=method, headers=headers)
         try:
             with urlopen(request, timeout=10) as response:
                 return Response(response.status, response.headers, response.read())
         except HTTPError as error:
             return Response(error.code, error.headers, error.read())
 
-    try:
-        yield call
-    finally:
-        httpd.shutdown()
-        thread.join(timeout=3)
-        httpd.server_close()
+    return call
 
 
 def ok(response):
@@ -688,7 +704,7 @@ def test_download_xlsx_and_csv(http):
     slug = setup_project()
     scenario(slug)
     query = f"project={slug}&layout=expense-list&invoices=f-1,f-2,v-1,pend"
-    xlsx = ok(http(f"/api/exports/download?{query}&format=xlsx"))
+    xlsx = ok(http(f"/api/exports/download?{query}&format=xlsx", send_origin=True))
     assert xlsx.headers.get_content_type() == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert "attachment" in xlsx.headers.get("Content-Disposition", "")
     sheet = load_workbook(io.BytesIO(xlsx.body)).active
@@ -697,7 +713,7 @@ def test_download_xlsx_and_csv(http):
     assert len(rows) == 5
     assert isinstance(rows[1][8], (int, float)) and rows[1][8] == 1200
     assert isinstance(rows[1][1], (datetime, date))
-    csv_reply = ok(http(f"/api/exports/download?{query}&format=csv"))
+    csv_reply = ok(http(f"/api/exports/download?{query}&format=csv", send_origin=True))
     assert csv_reply.headers.get_content_type() == "text/csv"
     assert "attachment" in csv_reply.headers.get("Content-Disposition", "")
     parsed = list(csv.reader(io.StringIO(csv_reply.body.decode("utf-8-sig")), delimiter=";"))
@@ -722,7 +738,7 @@ def test_bad_parameters_are_refused(http, query):
     add_invoice(slug, "f-1", number="F-1")
     for route in ("/api/exports/rows", "/api/exports/download"):
         extra = "&format=xlsx" if route.endswith("download") else ""
-        reply = http(f"{route}?project={slug}&{query}{extra}")
+        reply = http(f"{route}?project={slug}&{query}{extra}", send_origin=True)
         assert reply.status == 400, (route, query, reply.status)
         assert reply.json().get("error")
 
@@ -730,9 +746,9 @@ def test_bad_parameters_are_refused(http, query):
 def test_bad_download_format_and_bad_layout_file_id(http):
     slug = setup_project()
     add_invoice(slug, "f-1")
-    assert http(f"/api/exports/download?project={slug}&layout=expense-list&format=pdf").status == 400
-    assert http(f"/api/exports/layout-file?project={slug}&layout=../x").status == 400
-    assert http(f"/api/exports/layout-file?project={slug}&layout=no-such-layout").status == 400
+    assert http(f"/api/exports/download?project={slug}&layout=expense-list&format=pdf", send_origin=True).status == 400
+    assert http(f"/api/exports/layout-file?project={slug}&layout=../x", {}, method="POST").status == 400
+    assert http(f"/api/exports/layout-file?project={slug}&layout=no-such-layout", {}, method="POST").status == 400
 
 
 def test_layout_file_download(http):
@@ -740,7 +756,10 @@ def test_layout_file_download(http):
     mine = layout(("Proveedor", "field:supplier"), ("Vacía", "blank"), ("Fuente", "constant:AEXCID"),
                   layout_id="mine", name="Mi lista", locale="en", sort=["supplier"])
     ok(http(f"/api/exports?project={slug}", {"value": [mine]}, method="PUT"))
-    reply = ok(http(f"/api/exports/layout-file?project={slug}&layout=mine"))
+    # A browser sends no Origin on a same-origin GET, so the protected
+    # download is refused that way and the page must use POST.
+    assert http(f"/api/exports/layout-file?project={slug}&layout=mine").status == 403
+    reply = ok(http(f"/api/exports/layout-file?project={slug}&layout=mine", {}, method="POST"))
     assert "attachment" in reply.headers.get("Content-Disposition", "")
     data = reply.json()
     assert data["format"] == LAYOUT_FORMAT
@@ -749,6 +768,17 @@ def test_layout_file_download(http):
     assert data["layout"]["sort"] == ["supplier"]
     assert [(c["header"], c["source"]) for c in data["layout"]["columns"]] == [
         ("Proveedor", "field:supplier"), ("Vacía", "blank"), ("Fuente", "constant:AEXCID")]
+
+
+def test_page_downloads_never_use_get():
+    # The server refuses protected downloads requested with GET, because
+    # browsers send no Origin then. Both download helpers must always POST.
+    for name in ("export-layouts.js", "workspace.js"):
+        source = (ROOT / "app" / name).read_text()
+        start = source.index("async function download(")
+        body = source[start:source.index("\n}\n", start)]
+        assert '"GET"' not in body, name
+        assert 'method: "POST"' in body, name
 
 
 def test_import_layout_wrong_format_gives_clear_message(http):
@@ -766,7 +796,7 @@ def test_import_layout_gives_fresh_id_and_does_not_save(http, ex):
     slug = bare_project()
     ok(http(f"/api/exports?project={slug}", {"value": [ex.default_layout()]}, method="PUT"))
     raw = exports_file(slug).read_bytes()
-    file = ok(http(f"/api/exports/layout-file?project={slug}&layout=expense-list")).json()
+    file = ok(http(f"/api/exports/layout-file?project={slug}&layout=expense-list", {}, method="POST")).json()
     reply = ok(http(f"/api/exports/import?project={slug}", {"file": file}, method="POST")).json()
     imported = reply["layout"]
     assert imported["id"] != "expense-list"
@@ -785,7 +815,7 @@ def test_layout_imported_into_project_missing_a_field_gives_empty_cells(http):
     mine = layout(("Factura", "field:invoice_number"), ("Proveedor", "field:supplier"),
                   ("Total EUR", "computed:total_eur"), layout_id="mine", name="Mi lista")
     ok(http(f"/api/exports?project={source}", {"value": [mine]}, method="PUT"))
-    file = ok(http(f"/api/exports/layout-file?project={source}&layout=mine")).json()
+    file = ok(http(f"/api/exports/layout-file?project={source}&layout=mine", {}, method="POST")).json()
     reply = ok(http(f"/api/exports/import?project={target}", {"file": file}, method="POST")).json()
     assert reply["unavailable"] == ["Factura"]
     imported = reply["layout"]
@@ -852,7 +882,7 @@ def test_invalid_exports_part_in_setup_is_refused(workspace, ex, exports):
 
 def test_setup_endpoint_includes_exports(http, ex):
     slug = project.create("Asociación Ejemplo Sur", None)
-    reply = ok(http(f"/api/export/setup.json?project={slug}")).json()
+    reply = ok(http(f"/api/export/setup.json?project={slug}", {}, method="POST")).json()
     assert reply["format"] == SETUP_FORMAT
     assert reply["exports"] == [ex.default_layout()]
 
@@ -973,7 +1003,9 @@ def test_edited_download_requires_matching_layout_and_limits_cells(http):
     assert "Changed" in response.body.decode("utf-8-sig")
     changed = layout(("Supplier", "constant:Equal", "text"))
     assert http(f"/api/exports/download?project={slug}", payload | {"layout": changed}, method="POST").status == 400
-    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 10001]]}, method="POST").status == 400
+    longest = ok(http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32767]]}, method="POST"))
+    assert "a" * 32767 in longest.body.decode("utf-8-sig")
+    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32768]]}, method="POST").status == 400
 
 
 def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
@@ -993,3 +1025,43 @@ def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
         assert "changed elsewhere" in reply.json()["error"]
     new = dict(draft, id="new-draft")
     ok(http(f"/api/exports/rows?project={slug}", payload | {"layout": new, "saved_layout": None}, method="POST"))
+
+
+
+def test_export_has_one_main_navigation_destination():
+    html = (Path(__file__).resolve().parents[1] / 'app' / 'index.html').read_text()
+    assert 'data-tab="export"' in html
+    assert 'data-settings-sub="export"' not in html
+    assert html.index('id="panel-export-layouts"') < html.index('id="export-body"')
+
+
+def test_export_layout_response_from_previous_project_is_ignored(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the export view")
+    app = Path(__file__).resolve().parents[1] / "app"
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "export-layouts.js").write_text((app / "export-layouts.js").read_text())
+    (tmp_path / "workspace.js").write_text('''
+export const state = {current: "first", tab: "export", exports: null};
+export const pending = [];
+export const api = (...args) => new Promise(resolve => pending.push(resolve));
+export const authHeaders = () => ({}), bindTranslation = (node, render) => { render(); return node; };
+export const askConfirm = null, button = null, clipboardTable = null, clone = x => x,
+  confirmLeave = null, copyText = null, el = null, notify = null, projectUrl = null;
+''')
+    (tmp_path / "i18n.js").write_text('export const t = key => key, serverError = value => value;')
+    (tmp_path / "test.js").write_text('''
+globalThis.window = {addEventListener() {}};
+const {state, pending} = await import("./workspace.js");
+const {loadExports} = await import("./export-layouts.js");
+const loading = loadExports();
+state.current = "second";
+pending[0]({layouts: []}); pending[1]({invoice_types: []}); pending[2]([]);
+await loading;
+if (state.exports !== null) throw new Error("Previous project's exports were applied");
+''')
+    subprocess.run([node, str(tmp_path / "test.js")], check=True, capture_output=True, text=True)

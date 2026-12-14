@@ -13,14 +13,15 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from checks import final_fields, record_for_display
+from checks import applicable_rules, current_display, final_fields, supplier_required_fields
 from common import WorkspaceError, current_project, load_config, load_json, log, print_json, project_dir, rel
-from expenses import switched_off, visible_fields
+from expenses import active_fields, switched_off, visible_fields
+from export import spreadsheet_literal
 
 FILLS = {"fails rules": "F8D7D2", "needs a look": "FBEBC8", "passes": "D6EEE3", "no applicable rules": "FBEBC8"}
 
 
-SUMMARY_COLUMNS = ["Invoice", "File", "Type", "Status", "Date", "Total", "Currency", "Failed rules", "Reviewed", "Rules checked"]
+SUMMARY_COLUMNS = ["Invoice", "File", "Type", "Status", "Date", "Total", "Currency", "Failed rules", "Reviewed", "Rules checked", "Coverage"]
 
 
 def summary_row(result: dict, type_names: dict, config: dict | None = None) -> list:
@@ -31,6 +32,7 @@ def summary_row(result: dict, type_names: dict, config: dict | None = None) -> l
         result.get("status"), fields.get("invoice_date", {}).get("value"), fields.get("total_amount", {}).get("value"),
         fields.get("currency", {}).get("value"), "; ".join(failed),
         "yes" if (result.get("review") or {}).get("status") == "confirmed" else "no", result.get("rules_checked", 0),
+        (result.get("coverage") or {}).get("state", "unknown"),
     ]
 
 
@@ -83,6 +85,7 @@ def register_row(result: dict, config: dict) -> list:
 def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
     """Select the saved findings and values for a single-invoice export."""
     config = load_config(slug)
+    result = current_display(result, config)
     type_id = result.get("type_id")
     invoice_type = next((item.get("name") for item in config["invoice_types"] if item["id"] == type_id), None)
     labels = {item["name"]: item.get("label") for item in config["fields"] if item["type_id"] == type_id}
@@ -92,13 +95,15 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
         {"id": f"supplier_invoice_{index}.{name}", "name": f"Supplier invoice {index} · {labels.get(name) or name}",
          "value": field.get("value"), "status": field.get("status"), "corrected": field.get("corrected", False)}
         for index, supplier in enumerate(final_supplier_invoices(result), 1)
-        for name, field in supplier.get("fields", {}).items()
+        for name, field in supplier_fields_with_unchecked(supplier, result, config).items()
         if name not in switched_off(config, type_id)
     ]
     return {
         "project": slug, "project_name": config["project"].get("name") or slug,
         "invoice": invoice_id, "file": result.get("display_file") or result.get("file") or invoice_id,
         "invoice_type": invoice_type or type_id, "status": result.get("status"),
+        "coverage": result.get("coverage", {"state": "unknown"}),
+        "has_applicable_rules": bool(applicable_rules(result, config)),
         "checked_at": result.get("checked_at"), "review_status": review.get("status"),
         "reviewed_at": review.get("at"), "rules_checked": result.get("rules_checked", 0),
         "findings": [
@@ -109,9 +114,23 @@ def invoice_results(slug: str, invoice_id: str, result: dict) -> dict:
         "fields": [
             {"id": name, "name": labels.get(name) or name, "value": field.get("value"),
              "status": field.get("status"), "corrected": field.get("corrected", False)}
-            for name, field in visible_fields(result, config).items()
+            for name, field in fields_with_unchecked(result, config).items()
         ] + supplier_fields,
     }
+
+
+def fields_with_unchecked(result: dict, config: dict) -> dict:
+    fields = visible_fields(result, config)
+    for field in active_fields(config, result.get("type_id")):
+        fields.setdefault(field["name"], {"status": "not checked"})
+    return fields
+
+
+def supplier_fields_with_unchecked(supplier: dict, result: dict, config: dict) -> dict:
+    fields = dict(supplier.get("fields") or {})
+    for name in supplier_required_fields(result, config):
+        fields.setdefault(name, {"status": "not checked"})
+    return fields
 
 
 def build(slug: str, who: str = "assistant") -> str:
@@ -124,7 +143,7 @@ def _build(slug: str, who: str = "assistant") -> str:
     config = load_config(slug)
     type_names = {t["id"]: t.get("name", t["id"]) for t in config["invoice_types"]}
     results_dir = project_dir(slug) / "results"
-    results = [record_for_display(load_json(p)) for p in sorted(results_dir.glob("*.json")) if not p.name.startswith(".")]
+    results = [current_display(load_json(p), config) for p in sorted(results_dir.glob("*.json")) if not p.name.startswith(".")]
     book = Workbook()
     summary = book.active
     summary.title = "Invoices"
@@ -140,7 +159,7 @@ def _build(slug: str, who: str = "assistant") -> str:
     suppliers_sheet.append(["Bundle", "Supplier invoice", "Page", "Field", "Value", "Status", "Corrected by reviewer"])
     from bundles import final_supplier_invoices
     for result in results:
-        fields = visible_fields(result, config)
+        fields = fields_with_unchecked(result, config)
         summary.append(summary_row(result, type_names, config))
         register.append(register_row(result, config))
         fill = FILLS.get(result.get("status"))
@@ -155,20 +174,20 @@ def _build(slug: str, who: str = "assistant") -> str:
             fields_sheet.append([result.get("invoice"), name, field.get("value"), field.get("status"),
                                  "yes" if field.get("corrected") else ""])
         for index, supplier in enumerate(final_supplier_invoices(result), 1):
-            for name, field in supplier.get("fields", {}).items():
+            for name, field in supplier_fields_with_unchecked(supplier, result, config).items():
                 if name in switched_off(config, result.get("type_id")):
                     continue
                 suppliers_sheet.append([result.get("invoice"), index, supplier.get("page"), name,
                                         field.get("value"), field.get("status"),
                                         "yes" if field.get("corrected") else ""])
     for sheet in (summary, register, findings, fields_sheet, suppliers_sheet):
+        for row in sheet.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for index, column in enumerate(sheet.columns, start=1):
-            for cell in column:
-                # Invoice values and review explanations are user text, including a leading "=".
-                if cell.data_type == "f":
-                    cell.data_type = "s"
             width = max((len(str(c.value)) for c in column if c.value is not None), default=8)
             sheet.column_dimensions[get_column_letter(index)].width = min(max(width + 2, 10), 60)
         sheet.freeze_panes = "A2"
@@ -214,6 +233,10 @@ def _build_setup(slug: str, who: str = "staff") -> str:
         sheet.append(columns)
         for row in rows:
             sheet.append([str(row.get(c)) if isinstance(row.get(c), (list, dict)) else row.get(c) for c in columns])
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
         for cell in sheet[1]:
             cell.font = Font(bold=True)
         for col, _ in enumerate(columns, start=1):

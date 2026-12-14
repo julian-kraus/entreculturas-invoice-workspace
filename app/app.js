@@ -1,5 +1,6 @@
+import { locale, t, translateMessage } from "./i18n.js";
 import {
-  api, clone, confirmLeave, copyText, el, hasUnsavedChanges, notify, setSelectOptions, state, uploadFiles, uploadSummary, startRuleDetection, refreshRuleDetection
+  api, askConfirm, clone, confirmLeave, copyProposalRequest, copyText, el, hasUnsavedChanges, notify, setSelectOptions, state, uploadFiles, uploadSummary, startRuleDetection, refreshRuleDetection
 } from "./workspace.js";
 import {
   backToList, clearExportPick, clearInvoices, displayInvoiceView, invalidateInvoiceRequests, loadInvoices, selectInvoice
@@ -10,18 +11,181 @@ import {
 import {
   loadHistory, loadSettings
 } from "./workspace-tools.js";
-import { loadExports, openInvoiceExport } from "./workspace-exports.js";
+import { loadExports } from "./workspace-exports.js";
 import { loadInvoiceRulesStatus } from "./invoice-rules-status.js";
+
+function directLink(address) {
+  const url = new URL(address);
+  const hash = url.hash.slice(1);
+  const view = hash === "inbox" ? "inbox" : hash.startsWith("invoice=") ? "invoice" : null;
+  return { project: url.searchParams.get("project"), view, id: view === "invoice" ? decodeURIComponent(hash.slice(8)) : null };
+}
+
+// Reconcile failed navigation with what is actually displayed, rather than a
+// possibly stale URL left behind by navigation through the workspace itself.
+function currentViewAddress(address) {
+  const url = new URL(address);
+  if (state.current) url.searchParams.set("project", state.current);
+  else url.searchParams.delete("project");
+  if (state.tab === "invoices" && state.selected) url.hash = `invoice=${encodeURIComponent(state.selected)}`;
+  else if (state.tab === "setup" && state.setupSub === "inbox" && !state.editRule) url.hash = "inbox";
+  else url.hash = "";
+  return url.href;
+}
+
+async function openDirectLink(address) {
+  const link = directLink(address);
+  if (!link.view || !link.project) return true;
+  if (link.project !== state.current) {
+    if (!state.projects.some(project => project.slug === link.project) ||
+        !(await askConfirm(() => t("link_switch_project", { project: link.project }), () => t("link_switch_confirm")))) return false;
+    await switchProject(link.project);
+    if (link.project !== state.current) return false;
+  }
+  if (link.view === "inbox") {
+    if (state.tab === "setup" && state.setupSub === "inbox" && !state.editRule) return true;
+    await openInvoiceRules("inbox");
+    return state.tab === "setup" && state.setupSub === "inbox" && !state.editRule;
+  }
+  if (state.tab !== "invoices") await showTab("invoices");
+  if (state.tab !== "invoices" || state.current !== link.project) return false;
+  if (!state.invoices.some(invoice => invoice.id === link.id)) {
+    notify(() => t("link_invoice_not_found"), true);
+    return false;
+  }
+  if (state.selected !== link.id) await selectInvoice(link.id);
+  return state.selected === link.id;
+}
+
+// Only one navigation may ask for confirmation at a time. If more links arrive
+// while it is open, process the latest one after the current navigation settles.
+let pendingDirectLink = null;
+let processingDirectLink = false;
+let directLinksReady = false;
+async function queueDirectLink(address) {
+  pendingDirectLink = address;
+  if (!directLinksReady || processingDirectLink) return;
+  processingDirectLink = true;
+  try {
+    while (pendingDirectLink !== null) {
+      const next = pendingDirectLink;
+      pendingDirectLink = null;
+      try {
+        const opened = await openDirectLink(next);
+        if (!opened && pendingDirectLink === null && window.location.href === next) {
+          history.replaceState(history.state, "", currentViewAddress(next));
+        }
+      } catch (error) {
+        notify(() => error.translation ? error.translation() : error.message, true);
+        if (pendingDirectLink === null && window.location.href === next) {
+          history.replaceState(history.state, "", currentViewAddress(next));
+        }
+      }
+    }
+  } finally { processingDirectLink = false; }
+}
+
+// Render a deliberately small Markdown subset using DOM nodes only. Guide content
+// is bundled with the workspace, but never interpret it as HTML or script.
+function appendGuideInline(parent, value) {
+  const pattern = /(!?\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`)/g;
+  let offset = 0;
+  for (const match of value.matchAll(pattern)) {
+    parent.append(document.createTextNode(value.slice(offset, match.index)));
+    const token = match[0];
+    const link = /^(!?)\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+    if (link) {
+      let href = link[3];
+      if (href.startsWith('../README.md')) href = '/?help=1&document=readme' + href.slice('../README.md'.length);
+      if (link[1] && /^images\/review-(en|es)\.png$/.test(href)) {
+        const image = document.createElement('img');
+        image.src = '/guide/' + href;
+        image.alt = link[2];
+        image.loading = 'lazy';
+        parent.append(image);
+      } else if (!link[1] && (/^https?:\/\//i.test(href) || href.startsWith('/?help=1&document=readme'))) {
+        const a = document.createElement('a');
+        a.textContent = link[2];
+        a.href = href;
+        if (/^https?:\/\//i.test(href)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+        parent.append(a);
+      } else parent.append(document.createTextNode(link[2]));
+    } else {
+      const node = document.createElement(token.startsWith('**') ? 'strong' : 'code');
+      node.textContent = token.startsWith('**') ? token.slice(2, -2) : token.slice(1, -1);
+      parent.append(node);
+    }
+    offset = match.index + token.length;
+  }
+  parent.append(document.createTextNode(value.slice(offset)));
+}
+
+function renderGuide(source) {
+  const fragment = document.createDocumentFragment();
+  let list = null;
+  for (const raw of source.split('\n')) {
+    const line = raw.trim();
+    if (!line) { list = null; continue; }
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+    const item = /^(?:([-*])\s+|(\d+)\.\s+)(.+)$/.exec(line);
+    let node;
+    if (heading) {
+      list = null;
+      node = document.createElement(heading[1].length === 1 ? 'h3' : 'h4');
+      node.id = heading[2].toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, '').replace(/\s/g, '-');
+      appendGuideInline(node, heading[2]);
+    } else if (item) {
+      const kind = item[1] ? 'ul' : 'ol';
+      if (!list || list.tagName.toLowerCase() !== kind) { list = document.createElement(kind); if (item[2]) list.start = Number(item[2]); fragment.append(list); }
+      node = document.createElement('li');
+      appendGuideInline(node, item[3]);
+      list.append(node);
+      continue;
+    } else {
+      list = null;
+      node = document.createElement(line.startsWith('> ') ? 'blockquote' : 'p');
+      appendGuideInline(node, line.startsWith('> ') ? line.slice(2) : line);
+    }
+    fragment.append(node);
+  }
+  return fragment;
+}
+
+let guideRequest = 0;
+async function loadGuide() {
+  const request = ++guideRequest;
+  const content = document.getElementById('guide-content');
+  try {
+    const url = new URL(window.location.href);
+    const readme = url.searchParams.get('document') === 'readme';
+    const response = await fetch(readme ? '/guide/readme' : `/guide/${locale()}.md`);
+    if (!response.ok) throw new Error();
+    const source = await response.text();
+    if (request === guideRequest) {
+      content.replaceChildren(renderGuide(source));
+      document.getElementById('show-guide').hidden = !readme;
+      if (readme && url.hash) document.getElementById(decodeURIComponent(url.hash.slice(1)))?.scrollIntoView();
+    }
+  } catch {
+    if (request === guideRequest) content.replaceChildren(document.createTextNode(t('guide_load_error')));
+  }
+}
+
+function setWelcome(visible, remember = false) {
+  document.querySelectorAll('[data-welcome]').forEach(node => { node.hidden = !visible; });
+  if (remember) { try { localStorage.setItem('workspace-intro-dismissed', '1'); } catch { /* Optional preference. */ } }
+}
 
 let resumeProjectGuidelines = () => {};
 
 async function openInvoiceRules(kind, typeId = "") {
+  if (state.tab === "setup") {
+    if (!(await confirmLeave())) return;
+    if (state.setupDirty) { state.draft = clone(state.config); state.setupDirty = false; }
+    state.editRule = null;
+  }
   await showTab("setup");
   if (state.tab !== "setup") return;
-  if (kind === "inbox" && document.querySelector('[data-sub="inbox"]').hidden) {
-    notify("The Inbox has already been handled.");
-    kind = "rules";
-  }
   state.setupSub = kind;
   state.typeFilter = typeId || "";
   renderSetup();
@@ -39,18 +203,22 @@ function updateStartingSetup() {
 import { loadExports as loadExportLayouts } from "./export-layouts.js";
 
 // ---------- projects ----------
+function renderProjectOptions() {
+  const select = document.getElementById("project-select");
+  setSelectOptions(select,
+    ...(state.current ? [] : [el("option", { value: "", "data-placeholder": true, text: t("choose_a_project") })]),
+    ...state.projects.map((p) => el("option", { value: p.slug, text: t("project_invoice_count", { name: p.name, count: p.invoices }) })),
+  );
+  select.value = state.current || "";
+}
+
 async function loadState(selected) {
   const data = await api("GET", "/api/state");
   state.current = selected === undefined ? data.current : selected;
   state.projects = data.projects;
   document.getElementById("incomplete-project").hidden = !data.projects.some(
     project => project.slug === state.current && project.guidelines_required);
-  const select = document.getElementById("project-select");
-  setSelectOptions(select,
-    ...(state.current ? [] : [el("option", { value: "", "data-placeholder": true, text: "Choose a project" })]),
-    ...data.projects.map((p) => el("option", { value: p.slug, text: `${p.name} (${p.invoices} invoices)` })),
-  );
-  select.value = state.current || "";
+  renderProjectOptions();
   const copy = document.getElementById("new-project-copy");
   setSelectOptions(copy, ...data.projects.map((p) => el("option", { value: p.slug, text: p.name })));
   document.getElementById("copy-project-choice").hidden = !data.projects.length;
@@ -93,7 +261,7 @@ async function switchProject(slug) {
   await whileSwitchingProject(async () => {
     await api("POST", "/api/project/switch", { slug });
     await activateProject(slug, state.tab);
-    notify("Project switched.");
+    notify(() => t("project_switched"));
   });
 }
 
@@ -121,6 +289,7 @@ async function showTab(tab, force = false) {
   const noProject = !state.current && (tab === "invoices" || tab === "setup");
   document.getElementById("no-project").hidden = !noProject;
   if (noProject) { document.getElementById(`panel-${tab}`).hidden = true; return; }
+  if (tab === "export") { await Promise.all([loadExportLayouts(), loadExports()]); return; }
   if (tab === "settings") { await showSettingsSub(state.settingsSub, true); return; }
   if (tab === "invoices") {
     displayInvoiceView(Boolean(state.selected));
@@ -128,6 +297,7 @@ async function showTab(tab, force = false) {
     void loadInvoiceRulesStatus(state.current, openInvoiceRules);
   }
   if (tab === "setup") await loadSetup();
+  if (tab === "help") await loadGuide();
 }
 
 async function showSettingsSub(sub, force = false) {
@@ -150,15 +320,48 @@ async function showSettingsSub(sub, force = false) {
 
 // ---------- start ----------
 function wire() {
+  let dismissed = false;
+  try { dismissed = localStorage.getItem('workspace-intro-dismissed') === '1'; } catch { /* Optional preference. */ }
+  setWelcome(!dismissed);
+  document.querySelectorAll('[data-welcome-dismiss]').forEach(button => button.addEventListener('click', () => setWelcome(false, true)));
+  document.querySelectorAll('[data-welcome-help]').forEach(button => button.addEventListener('click', async () => {
+    const projectDialog = document.getElementById('new-project-dialog');
+    if (projectDialog.open) {
+      window.open('/?help=1', '_blank', 'noopener');
+      return;
+    }
+    setWelcome(false, true);
+    await showTab('help');
+  }));
+  document.getElementById('show-intro').addEventListener('click', () => setWelcome(true));
+  document.getElementById('show-guide').addEventListener('click', () => {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('document');
+    url.hash = '';
+    history.replaceState(history.state, '', url.href);
+    void loadGuide();
+  });
+  window.addEventListener('language-change', () => { if (state.tab === 'help') void loadGuide(); });
+  window.addEventListener("hashchange", event => { void queueDirectLink(event.newURL); });
   document.getElementById("invoice-detail").addEventListener("review-inbox", () => {
-    openInvoiceRules("inbox").catch(error => notify(error.message, true));
+    openInvoiceRules("inbox").catch(error => notify(() => error.translation ? error.translation() : error.message, true));
+  });
+  window.addEventListener("proposal-copied", event => {
+    if (event.detail.project === state.current && state.tab === "invoices") void loadInvoiceRulesStatus(state.current, openInvoiceRules);
   });
   document.getElementById("invoice-detail").addEventListener("review-rules", event => {
-    openInvoiceRules("rules", event.detail.typeId).catch(error => notify(error.message, true));
+    openInvoiceRules("rules", event.detail.typeId).catch(error => notify(() => error.translation ? error.translation() : error.message, true));
   });
   document.getElementById("invoice-detail").addEventListener("click", async (event) => {
     const exportAction = event.target.closest("[data-export-invoice]");
-    if (exportAction) { openInvoiceExport(exportAction); return; }
+    if (exportAction) {
+      if (!(await confirmLeave())) return;
+      state.reviewDirty = false;
+      state.exportPick = new Set([exportAction.dataset.exportInvoice]);
+      state.exportSelection.mode = "ids";
+      await showTab("export");
+      return;
+    }
     const action = event.target.closest("[data-edit-field]");
     if (!action) return;
     try {
@@ -168,11 +371,12 @@ function wire() {
       state.typeFilter = action.dataset.type;
       renderSetup();
       document.getElementById(`hint-${action.dataset.editField}`)?.focus();
-    } catch (error) { notify(error.message, true); }
+    } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
   });
-  document.getElementById("project-select").addEventListener("change", (e) => switchProject(e.target.value).catch((err) => notify(err.message, true)));
+  window.addEventListener("language-change", renderProjectOptions);
+  document.getElementById("project-select").addEventListener("change", (e) => switchProject(e.target.value).catch((err) => notify(() => err.translation ? err.translation() : err.message, true)));
   for (const button of document.querySelectorAll("[data-tab]")) {
-    button.addEventListener("click", () => showTab(button.dataset.tab).catch((err) => notify(err.message, true)));
+    button.addEventListener("click", () => showTab(button.dataset.tab).catch((err) => notify(() => err.translation ? err.translation() : err.message, true)));
   }
   for (const button of document.querySelectorAll("[data-sub]")) {
     button.addEventListener("click", async () => {
@@ -181,17 +385,17 @@ function wire() {
       state.editRule = null;
       state.setupSub = button.dataset.sub;
       if (state.draft) renderSetup();
-      else { try { await loadSetup(); } catch (error) { notify(error.message, true); } }
+      else { try { await loadSetup(); } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); } }
     });
   }
   for (const button of document.querySelectorAll("[data-settings-sub]")) {
-    button.addEventListener("click", () => showSettingsSub(button.dataset.settingsSub).catch((err) => notify(err.message, true)));
+    button.addEventListener("click", () => showSettingsSub(button.dataset.settingsSub).catch((err) => notify(() => err.translation ? err.translation() : err.message, true)));
   }
   document.getElementById("panel-settings").addEventListener("open-funder-sheet", () => {
-    showSettingsSub("sheet").catch(error => notify(error.message, true));
+    showSettingsSub("sheet").catch(error => notify(() => error.translation ? error.translation() : error.message, true));
   });
   document.getElementById("panel-settings").addEventListener("back-to-export", () => {
-    showSettingsSub("export").catch(error => notify(error.message, true));
+    showSettingsSub("export").catch(error => notify(() => error.translation ? error.translation() : error.message, true));
   });
   const dialog = document.getElementById("new-project-dialog");
   const projectForm = document.getElementById("new-project-form");
@@ -201,14 +405,35 @@ function wire() {
   const projectSubmit = projectForm.querySelector("[type=submit]");
   const projectTitle = document.getElementById("new-project-title");
   const projectPropose = document.getElementById("new-project-propose");
+  const documentPicker = document.getElementById("new-project-guidelines");
+  const documentDrop = document.getElementById("new-project-drop");
+  const documentList = document.getElementById("new-project-file-list");
+  let projectDocuments = [];
+  const showDocuments = files => {
+    projectDocuments = [...files];
+    documentList.textContent = projectDocuments.map(file => file.name).join(", ");
+  };
+  documentPicker.addEventListener("change", () => showDocuments(documentPicker.files));
+  documentDrop.addEventListener("dragover", event => { event.preventDefault(); documentDrop.classList.add("drag-over"); });
+  documentDrop.addEventListener("dragleave", () => documentDrop.classList.remove("drag-over"));
+  documentDrop.addEventListener("drop", event => {
+    event.preventDefault();
+    documentDrop.classList.remove("drag-over");
+    showDocuments(event.dataTransfer.files);
+  });
+  let projectResultTranslations = [];
+  let projectResultTitle = "project_created";
   function resetProjectDialog() {
+    projectResultTranslations = [];
     projectForm.reset();
+    showDocuments([]);
+    projectForm.querySelectorAll("[data-language-select]").forEach(select => { select.value = locale(); });
     projectInputs.hidden = false;
     projectInputs.inert = false;
     projectResult.hidden = true;
     projectResult.replaceChildren();
-    projectCancel.textContent = "Cancel";
-    projectTitle.textContent = "New project";
+    projectCancel.textContent = t("cancel");
+    projectTitle.textContent = t("new_project");
     projectPropose.hidden = true;
     projectPropose.onclick = null;
     projectSubmit.hidden = false;
@@ -218,6 +443,10 @@ function wire() {
   }
   let projectBusy = false;
   let projectNeedsGuidelines = false;
+  function renderProjectResult() {
+    projectResultTranslations.forEach(render => render());
+  }
+  window.addEventListener("language-change", renderProjectResult);
   async function addGuidelines(project, files, previous = []) {
     projectBusy = true;
     projectCancel.disabled = true;
@@ -233,45 +462,55 @@ function wire() {
     const added = combined.length - failed.length;
     projectNeedsGuidelines = added === 0;
     projectCancel.disabled = false;
-    projectCancel.textContent = projectNeedsGuidelines ? "Finish later" : "Done";
-    const message = failed.length ? `${added} guideline${added === 1 ? "" : "s"} added · ${failed.length} failed` :
-        `${added} guideline${added === 1 ? "" : "s"} added`;
-    projectResult.replaceChildren(el("p", { class: "project-result-summary", text: message }));
+    projectCancel.textContent = projectNeedsGuidelines ? t("finish_later") : t("done");
+    projectResultTranslations = [];
+    const translated = (node, render) => { projectResultTranslations.push(() => render(node)); render(node); return node; };
+    const summary = translated(el("p", { class: "project-result-summary" }), node => {
+      const addedMessage = t("guidelines_added", { count: added });
+      node.textContent = failed.length ? t("guidelines_failed", { added: addedMessage, count: failed.length }) : addedMessage;
+      projectCancel.textContent = t(projectNeedsGuidelines ? "finish_later" : "done");
+      projectTitle.textContent = t(projectResultTitle);
+      projectPropose.textContent = t("copy_chat_request");
+    });
+    projectResult.replaceChildren(summary);
     if (combined.length) {
       projectResult.append(el("ul", { class: "project-result-files" }, combined.map(result =>
-        el("li", { text: result.error ? `${result.file.name} — ${result.error}` : result.file.name }))));
+        translated(el("li"), node => { node.textContent = result.error ? `${result.file.name} — ${translateMessage(result.error)}` : `${result.file.name} — ${t(`document_${result.analysis}`)}`; }))));
     }
     if (failed.length) {
-      projectResult.append(el("button", { type: "button", class: "ghost", text: "Retry failed files", onclick: async event => {
+      projectResult.append(translated(el("button", { type: "button", class: "ghost", onclick: async event => {
         event.currentTarget.disabled = true;
         await addGuidelines(project, failed.map(result => result.file), combined.filter(result => !result.error));
         (projectResult.querySelector("button") || (!projectPropose.hidden && projectPropose) || projectCancel).focus();
-      } }));
+      } }), node => { node.textContent = t("retry_failed"); }));
     }
     if (!added) {
       const replacement = el("input", { type: "file", accept: ".pdf,.txt,.md", multiple: true });
-      const addReplacement = el("button", { type: "button", class: "ghost", text: "Upload selected guidelines", disabled: true,
+      const addReplacement = el("button", { type: "button", class: "ghost", text: t("upload_guidelines"), disabled: true,
         onclick: async event => {
           event.currentTarget.disabled = true;
           await addGuidelines(project, [...replacement.files]);
           (projectResult.querySelector("button") || projectCancel).focus();
         } });
       replacement.addEventListener("change", () => { addReplacement.disabled = !replacement.files.length; });
-      projectResult.append(el("p", { role: "alert", text: "The project needs a guideline before setup is complete. Retry, choose another file, or finish later." }),
-        el("label", {}, "Choose different guidelines", replacement), addReplacement);
+      const choice = el("span");
+      projectResult.append(translated(el("p", { role: "alert" }), node => { node.textContent = t("guideline_required"); }),
+        el("label", {}, translated(choice, node => { node.textContent = t("choose_other_guidelines"); }), replacement),
+        translated(addReplacement, node => { node.textContent = t("upload_guidelines"); }));
     }
     projectPropose.hidden = !added;
-    projectPropose.textContent = "Copy chat request";
-    if (results.some(result => !result.error)) await startRuleDetection(project);
+    projectPropose.textContent = t("copy_chat_request");
+    if (results.some(result => result.analysis === "analyzed")) await startRuleDetection(project);
     if (added) {
-      try { await loadState(project); } catch (error) { notify(error.message, true); }
-      const request = `Propose invoice rules from the guidelines in project "${project}". Include the source file and page for each proposal.`;
-      projectResult.append(el("p", { class: "muted", text: "Rule detection runs in the background using Codex." }),
+      try { await loadState(project); } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
+      projectResult.append(translated(el("p", { class: "muted" }), node => { node.textContent = t("project_documents_detect_help"); }),
         el("div", { id: "new-project-detection", role: "status", "aria-live": "polite" }));
-      projectPropose.onclick = () => copyText(request, "Request copied. Paste it into your project chat.");
+      projectPropose.onclick = () => copyText(t("proposal_request", { project }), () => t("request_copied"));
+      const copyProposal = projectPropose.onclick;
+      projectPropose.onclick = () => copyProposalRequest(project, copyProposal).catch(error => notify(() => error.translation ? error.translation() : error.message, true));
       await refreshRuleDetection(project);
       if (state.current === project && state.tab === "setup") {
-        try { await loadSetup(); } catch (error) { notify(error.message, true); }
+        try { await loadSetup(); } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
       }
     }
   }
@@ -284,9 +523,10 @@ function wire() {
     projectInputs.inert = true;
     projectResult.hidden = false;
     projectSubmit.hidden = true;
-    projectCancel.textContent = "Finish later";
+    projectCancel.textContent = t("finish_later");
     projectCancel.disabled = false;
-    projectTitle.textContent = "Add funder guidelines";
+    projectTitle.textContent = t("add_guidelines");
+    projectResultTitle = "add_guidelines";
     dialog.showModal();
     void addGuidelines(project.slug, []);
   };
@@ -296,12 +536,23 @@ function wire() {
   });
   dialog.addEventListener("close", resetProjectDialog);
   window.addEventListener("rule-detection", event => {
-    const { project, status, message } = event.detail;
+    const { project, status, message, excluded_files: excludedFiles = [], uninspected_files: uninspectedFiles = [] } = event.detail;
     const box = document.getElementById("new-project-detection");
     if (!box || project !== state.current) return;
     box.replaceChildren(el("p", { text: message || "" }));
+    if (excludedFiles.length) {
+      const key = status === "completed" ? "detection_incomplete" : "detection_excluded";
+      const warning = el("p", { text: t(key) });
+      projectResultTranslations.push(() => { warning.textContent = t(key); });
+      box.append(warning, el("ul", {}, excludedFiles.map(name => el("li", { text: name }))));
+    }
+    if (uninspectedFiles.length) {
+      const warning = el("p", { text: t("detection_status_unverified") });
+      projectResultTranslations.push(() => { warning.textContent = t("detection_status_unverified"); });
+      box.append(warning, el("ul", {}, uninspectedFiles.map(name => el("li", { text: name }))));
+    }
     if (status === "failed") box.append(el("button", { type: "button", class: "ghost",
-      onclick: () => startRuleDetection(project), text: "Retry rule detection" }));
+      onclick: () => startRuleDetection(project), text: t("retry_detection") }));
   });
   document.getElementById("new-project-btn").addEventListener("click", async () => { if (await confirmLeave()) dialog.showModal(); });
   document.getElementById("resume-guidelines").addEventListener("click", () => resumeProjectGuidelines());
@@ -314,9 +565,9 @@ function wire() {
       const source = document.querySelector('[name="starting-setup"]:checked').value;
       const file = source === "import" ? document.getElementById("new-project-file").files[0] : null;
       const name = document.getElementById("new-project-name").value;
-      const guidelines = [...document.getElementById("new-project-guidelines").files];
-      if (!guidelines.length || guidelines.some(file => !/\.(pdf|txt|md)$/i.test(file.name))) {
-        throw new Error("Choose guideline files in PDF, text or Markdown format.");
+      const guidelines = projectDocuments;
+      if (!guidelines.length) {
+        throw Object.assign(new Error(t("choose_guideline_files")), { translation: () => t("choose_guideline_files") });
       }
       const submit = projectSubmit;
       const notes = document.getElementById("new-project-notes").value;
@@ -328,7 +579,9 @@ function wire() {
           let created;
           if (file) {
             let setup;
-            try { setup = JSON.parse(await file.text()); } catch { throw new Error("The setup file could not be read."); }
+            try { setup = JSON.parse(await file.text()); } catch {
+              throw Object.assign(new Error(t("setup_read_error")), { translation: () => t("setup_read_error") });
+            }
             created = await api("POST", "/api/project/import", { name, setup, notes, require_guidelines: true });
           } else {
             const startingSetup = { copy_rules_from: source === "copy" ? document.getElementById("new-project-copy").value : "" };
@@ -339,14 +592,15 @@ function wire() {
           projectInputs.hidden = true;
           projectInputs.inert = true;
           projectSubmit.hidden = true;
-          projectCancel.textContent = "Done";
-          projectTitle.textContent = "Project created";
+          projectCancel.textContent = t("done");
+          projectTitle.textContent = t("project_created");
+          projectResultTitle = "project_created";
           projectResult.hidden = false;
-          projectResult.replaceChildren(el("p", { role: "status", text: "Project created. Adding guidelines…" }));
+          projectResult.replaceChildren(el("p", { role: "status", text: t("project_adding") }));
           try {
             await activateProject(project, "setup");
           } catch (error) {
-            notify(`Project created, but the workspace could not refresh: ${error.message}`, true);
+            notify(() => t("project_refresh_error", { error: error.translation ? error.translation() : error.message }), true);
           }
           await addGuidelines(project, guidelines);
           (projectNeedsGuidelines ? projectResult.querySelector("button") : projectCancel)?.focus();
@@ -357,15 +611,13 @@ function wire() {
         projectCancel.disabled = false;
       }
 
-    } catch (error) { notify(error.message, true); }
+    } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
   });
   document.getElementById("export-selected-btn").addEventListener("click", async () => {
     try {
-      await showTab("settings");
-      if (state.tab !== "settings") return;
       state.exportSelection.mode = "ids";
-      await showSettingsSub("sheet");
-    } catch (error) { notify(error.message, true); }
+      await showTab("export");
+    } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
   });
   document.getElementById("export-clear-btn").addEventListener("click", clearExportPick);
   const drop = document.getElementById("invoice-drop");
@@ -395,7 +647,7 @@ async function addInvoices(files, previous = []) {
       failed => addInvoices(failed, allResults.filter(result => !result.error))));
   } else {
     feedback.replaceChildren();
-    notify(`${allResults.length} invoice${allResults.length === 1 ? "" : "s"} added.`);
+    notify(() => t("invoices_added", { count: allResults.length }));
   }
   if (results.some(result => !result.error)) await loadInvoices();
 }
@@ -411,9 +663,16 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) void
   wire();
   try {
     await loadState();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`export-selection:${state.current}`) || "null");
+      if (saved) { state.exportSelection = saved.selection; state.exportPick = new Set(saved.ids); }
+    } catch { /* Storage is unavailable. */ }
     await showTab("invoices", true);
-    if (!state.projects.length) document.getElementById("new-project-dialog").showModal();
+    directLinksReady = true;
+    await queueDirectLink(window.location.href);
+    if (new URL(window.location.href).searchParams.get('help') === '1') await showTab('help');
+    else if (!state.projects.length) document.getElementById("new-project-dialog").showModal();
     else resumeProjectGuidelines();
-  } catch (error) { notify(error.message, true); }
+  } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
   setInterval(poll, 6000);
 })();

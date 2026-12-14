@@ -9,6 +9,7 @@ import json
 import sys
 import threading
 from io import BytesIO
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -69,16 +70,32 @@ def api(workspace):
     thread = threading.Thread(target=http.serve_forever, daemon=True)
     thread.start()
 
-    def call(path, data=None, method=None):
-        raw = json.dumps(data).encode() if data is not None else None
-        request = Request(f"http://127.0.0.1:{http.server_port}{path}", data=raw, method=method,
-                          headers={"Content-Type": "application/json"})
-        with urlopen(request, timeout=5) as response:
-            if response.headers.get_content_type() == "application/json":
-                return json.load(response)
-            return response.read()
+    class TokenParser(HTMLParser):
+        token = None
+
+        def handle_starttag(self, tag, attrs):
+            attrs = dict(attrs)
+            if tag == "meta" and attrs.get("name") == "workspace-token":
+                self.token = attrs.get("content")
 
     try:
+        origin = f"http://127.0.0.1:{http.server_port}"
+        with urlopen(origin + "/", timeout=5) as response:
+            page = response.read().decode("utf-8")
+        parser = TokenParser()
+        parser.feed(page)
+        assert parser.token, "The workspace page must provide a session token"
+
+        def call(path, data=None, method=None):
+            raw = json.dumps(data).encode() if data is not None else None
+            request = Request(f"{origin}{path}", data=raw, method=method,
+                              headers={"Content-Type": "application/json", "Origin": origin,
+                                       "X-Workspace-Token": parser.token})
+            with urlopen(request, timeout=5) as response:
+                if response.headers.get_content_type() == "application/json":
+                    return json.load(response)
+                return response.read()
+
         yield call
     finally:
         http.shutdown()
@@ -159,19 +176,38 @@ def upload(name, api, slug=SLUG):
     return saved["id"]
 
 
-def reading(reference=REFERENCE, stamp="pass"):
-    return {"type_id": "DOC", "fields": {
+def reading(reference=REFERENCE, stamp="pass", note=True):
+    fields = {
         "supplier": {"value": SUPPLIER, "status": "found"},
         "invoice_number": {"value": "F-001", "status": "found"},
         "total_amount": {"value": TOTAL, "status": "found", "page": 1, "box": [0.6, 0.7, 0.9, 0.75]},
         "currency": {"value": "XAF", "status": "found"},
         "reference": {"value": reference, "status": "found"},
-    }, "visual": {"R_STAMP": {"verdict": stamp, "reason": "Stamp seen."},
-                  "R_ALL": {"verdict": "pass", "reason": "Signature seen."}}}
+        # A new check lists every active field of the type, including the standard ones.
+        "internal_note": {"value": None, "status": "not_found"},
+        "expense_description": {"value": "Material de oficina", "status": "found"},
+        "payment_date": {"value": None, "status": "not_found"},
+        "payment_method": {"value": None, "status": "not_found"},
+    }
+    if not note:
+        del fields["internal_note"]
+    for field in fields.values():
+        if field["status"] == "found" and not field.get("box"):
+            field["unmarked_reason"] = "Synthetic reading"
+    return {"type_id": "DOC", "fields": fields, "visual": {"R_STAMP": {"verdict": stamp, "reason": "Stamp seen.", "unmarked_reason": "Synthetic reading"},
+                                                         "R_ALL": {"verdict": "pass", "reason": "Signature seen.", "unmarked_reason": "Synthetic reading"}}}
 
 
 def check(invoice_id="receipt-a", slug=SLUG, **kwargs):
     return results.save(slug, invoice_id, reading(**kwargs))
+
+
+def check_before_note_field(slug=SLUG):
+    """Check receipt-a while the internal note field doesn't exist yet, then add it: the field stays unread."""
+    common.save_json(config_file("fields", slug), [f for f in FIELDS if f["id"] != "F_NOTE"])
+    saved = check(slug=slug, note=False)
+    common.save_json(config_file("fields", slug), FIELDS)
+    return saved
 
 
 def revision(invoice_id="receipt-a", slug=SLUG):
@@ -550,7 +586,7 @@ def test_field_only_checked_by_a_rejected_rule_is_not_blocked(demo):
 
 
 def test_field_with_saved_values_is_blocked(demo, workspace):
-    check()
+    check_before_note_field()
     impact = deletion.impact(demo, "field", "F_REF")  # read by the assistant
     assert impact["blocked"] and impact["offer_switch_off"] is True
     review("draft", fields={"internal_note": "Pagado en efectivo"})
@@ -657,7 +693,7 @@ def test_tip_is_deleted_and_never_blocked(demo):
 
 def test_history_is_append_only_across_deletions(demo, api):
     api(f"/api/guidelines/upload?project={demo}", text_upload("guia-ejemplo.txt", "Las facturas llevan sello."))
-    check()
+    check_before_note_field()
     earlier = history_path().read_text(encoding="utf-8")
     steps = [("tip", "L002", "tip deleted"), ("rule", "R_OLD", "rule deleted"),
              ("field", "F_NOTE", "field deleted"), ("guideline", "guia-ejemplo.txt", "guideline deleted"),
@@ -1357,7 +1393,7 @@ def test_supplier_fields_hide_and_reappear_without_renumbering(demo):
 
 
 def test_field_deletion_rechecks_supplier_readings_after_impact(demo):
-    check()
+    check_before_note_field()
     impact = deletion.impact(demo, "field", "F_NOTE")
     assert not impact["blocked"]
     path = common.result_path(demo, "receipt-a")

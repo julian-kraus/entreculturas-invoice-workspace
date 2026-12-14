@@ -1,16 +1,29 @@
+import { t } from "./i18n.js";
 import {
-  api, clone, el, notify, state, when
+  api, bindTranslation, clone, el, notify, state, when
 } from "./workspace.js";
 
+function translatedText(tag, attrs, key) {
+  const node = el(tag, attrs);
+  return bindTranslation(node, () => { node.textContent = t(key); });
+}
+
 // ---------- history ----------
-const HISTORY_NAMES = { notes: "project information", period_start: "project start", period_end: "project end", currency: "local currency", reporting_currency: "reporting currency", exchange_rate: "exchange rate" };
+const HISTORY_NAMES = { notes: "history_project_information", period_start: "history_project_start", period_end: "history_project_end", currency: "history_local_currency", reporting_currency: "history_reporting_currency", exchange_rate: "history_exchange_rate" };
+
+function historyAction(action) {
+  const key = `history_action_${action.replaceAll(" ", "_")}`;
+  const translated = t(key);
+  return translated === key ? action : translated;
+}
 
 const projectEntry = (entry) => entry.action.startsWith("project ") ||
   (entry.action.startsWith("proposal ") && entry.detail?.what === "Project details");
 
 // Detail lines for a history entry, with plain names for project detail keys.
 export function historyDetails(entry) {
-  return describeHistory(entry.detail || {}, projectEntry(entry) ? HISTORY_NAMES : {});
+  const names = projectEntry(entry) ? Object.fromEntries(Object.entries(HISTORY_NAMES).map(([key, value]) => [key, t(value)])) : {};
+  return describeHistory(entry.detail || {}, names);
 }
 
 export function describeHistory(value, names = {}, label = "", key = "") {
@@ -21,20 +34,28 @@ export function describeHistory(value, names = {}, label = "", key = "") {
     return Object.entries(value).flatMap(([key, item]) =>
       describeHistory(item, names, [label, names[key] || key.replaceAll("_", " ")].filter(Boolean).join(" · "), key));
   }
-  const text = value === null || value === "" ? "(empty)" : key === "what" && names[value] ? names[value] : String(value);
+  const text = value === null || value === "" ? t("history_value_empty") : key === "what" && names[value] ? names[value] : String(value);
   return [label ? `${label}: ${text}` : text];
 }
 
 export function historyRow(entry, checkbox) {
   const details = historyDetails(entry);
-  const title = [el("b", { text: entry.action }), ` · ${when(entry.at)} · ${entry.who}`];
+  const detailsList = el("ul");
+  bindTranslation(detailsList, () => detailsList.replaceChildren(...historyDetails(entry).map(text => el("li", { text }))));
+  const timestamp = el("span");
+  bindTranslation(timestamp, () => { timestamp.textContent = ` · ${when(entry.at)} · ${entry.who}`; });
+  const action = el("b");
+  bindTranslation(action, () => { action.textContent = historyAction(entry.action); });
+  const title = [action, timestamp];
   return el("li", {}, checkbox ? el("label", {}, checkbox, " ", title) : el("span", {}, title),
-    details.length ? el("details", {}, el("summary", { text: "Details" }),
-      el("ul", {}, details.map((text) => el("li", { text })))) : null);
+    details.length ? el("details", {}, translatedText("summary", {}, "history_details"),
+      detailsList) : null);
 }
 
 export async function loadProjectHistory(panel, project, render) {
-  const loading = el("p", { class: "muted", role: "status", text: "Loading project history…" });
+  const loading = el("p", { class: "muted", role: "status" });
+  let loadingError = null;
+  bindTranslation(loading, () => { loading.textContent = loadingError ? (loadingError.translation ? loadingError.translation() : loadingError.message) : t("history_loading"); });
   const subsection = state.settingsSub;
   panel.replaceChildren(loading);
   const current = () => project === state.current && state.tab === "settings" &&
@@ -43,20 +64,20 @@ export async function loadProjectHistory(panel, project, render) {
   try {
     entries = await api("GET", "/api/history?limit=300", undefined, project);
   } catch (error) {
-    if (current()) loading.textContent = error.message;
+    if (current()) { loadingError = error; loading.textContent = error.translation ? error.translation() : error.message; }
     return;
   }
   if (!current()) return;
   panel.replaceChildren(entries.length
     ? render(entries)
-    : el("p", { class: "empty", text: "No activity recorded for this project yet." }));
+    : translatedText("p", { class: "empty" }, "history_empty"));
 }
 
 export async function loadHistory() {
   const panel = document.getElementById("history-body");
   const project = state.current;
   if (!project) {
-    panel.replaceChildren(el("p", { class: "empty", text: "Choose or create a project to view its history." }));
+    panel.replaceChildren(translatedText("p", { class: "empty" }, "history_choose_project"));
     return;
   }
   await loadProjectHistory(panel, project, entries =>
@@ -65,23 +86,25 @@ export async function loadHistory() {
 
 // ---------- assistant settings ----------
 const JOB_LABELS = {
-  reading: ["Checking invoices", "Reading pages, judging rules, marking evidence. Runs most often, so it decides most of the usage."],
-  rules: ["Proposing rules", "Reading funder guidelines. Runs rarely and needs careful reading."],
-  other: ["Everything else", "Switching projects, help, questions in the chat."],
+  reading: ["settings_job_reading", "settings_help_reading"],
+  rules: ["settings_job_rules", "settings_help_rules"],
+  other: ["settings_job_other", "settings_help_other"],
 };
-const MODEL_LABELS = { haiku: "Haiku (fastest, lowest usage)", sonnet: "Sonnet (balanced)", opus: "Opus (most careful, highest usage)" };
-const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Maximum" };
+const MODEL_LABELS = { haiku: "settings_haiku", sonnet: "settings_sonnet", opus: "settings_opus" };
+const EFFORT_LABELS = { low: "settings_low", medium: "settings_medium", high: "settings_high", xhigh: "settings_xhigh", max: "settings_max" };
 
 export async function loadSettings() {
   const panel = document.getElementById("assistant-settings-body");
-  const loading = el("p", { class: "muted", role: "status", text: "Loading assistant settings…" });
+  const loading = el("p", { class: "muted", role: "status" });
+  let loadingError = null;
+  bindTranslation(loading, () => { loading.textContent = loadingError ? (loadingError.translation ? loadingError.translation() : loadingError.message) : t("settings_loading"); });
   panel.replaceChildren(loading);
   const current = () => state.tab === "settings" && state.settingsSub === "assistant" && panel.contains(loading);
   let data;
   try {
     data = await api("GET", "/api/settings");
   } catch (error) {
-    if (current()) loading.textContent = error.message;
+    if (current()) { loadingError = error; loading.textContent = error.translation ? error.translation() : error.message; }
     return;
   }
   if (!current()) return;
@@ -92,54 +115,58 @@ export async function loadSettings() {
   const updateDraft = (object, key, value) => {
     object[key] = value;
     state.settingsDirty = JSON.stringify(draft) !== saved;
-    dirty.textContent = state.settingsDirty ? "Unsaved changes" : "";
+    dirty.textContent = state.settingsDirty ? t("settings_unsaved") : "";
   };
+  bindTranslation(dirty, () => { dirty.textContent = state.settingsDirty ? t("settings_unsaved") : ""; });
   const select = (options, labels, value, onChange, name) => {
-    const node = el("select", { "aria-label": name, onchange: (e) => onChange(e.target.value) },
-      options.map((o) => el("option", { value: o, text: labels[o] || o })));
+    const node = el("select", { onchange: (e) => onChange(e.target.value) },
+      options.map((o) => labels[o] ? translatedText("option", { value: o }, labels[o]) : el("option", { value: o, text: o })));
+    if (name) bindTranslation(node, () => node.setAttribute("aria-label", name()));
     node.value = value;
     return node;
   };
   const rows = Object.entries(JOB_LABELS).map(([job, [title, help]]) => el("tr", {},
-    el("td", {}, el("b", { text: title }), el("div", { class: "small muted", text: help })),
+    el("td", {}, translatedText("b", {}, title), translatedText("div", { class: "small muted" }, help)),
     el("td", {}, select(data.claude_models, MODEL_LABELS, draft.claude[job].model,
-      (v) => updateDraft(draft.claude[job], "model", v), `${title} model`)),
+      (v) => updateDraft(draft.claude[job], "model", v), () => t("settings_model_label", { job: t(title) }))),
     el("td", {}, select(data.efforts, EFFORT_LABELS, draft.claude[job].effort,
-      (v) => updateDraft(draft.claude[job], "effort", v), `${title} effort`))));
-  const codexModel = el("input", { value: draft.codex.model, placeholder: "Leave empty for the Codex default",
+      (v) => updateDraft(draft.claude[job], "effort", v), () => t("settings_effort_label", { job: t(title) })))));
+  const codexModel = el("input", { value: draft.codex.model,
     oninput: (e) => updateDraft(draft.codex, "model", e.target.value.trim()) });
-  const save = el("button", { type: "button", class: "primary", text: "Save settings", onclick: async () => {
+  bindTranslation(codexModel, () => { codexModel.placeholder = t("settings_codex_placeholder"); });
+  const save = el("button", { type: "button", class: "primary", onclick: async () => {
     const controls = panel.querySelectorAll("input, select, button");
     state.settingsSaving = true;
     controls.forEach(control => { control.disabled = true; });
-    save.textContent = "Saving settings…";
+    save.textContent = t("settings_saving");
     try {
       const response = await api("PUT", "/api/settings", { value: draft });
       saved = JSON.stringify(draft);
       codexModel.value = draft.codex.model;
       state.settingsDirty = false;
       dirty.textContent = "";
-      notify(response.changes ? "Settings saved." : "Nothing changed.");
-    } catch (error) { notify(error.message, true); }
+      notify(() => t(response.changes ? "settings_saved" : "settings_unchanged"));
+    } catch (error) { notify(() => error.translation ? error.translation() : error.message, true); }
     finally {
       state.settingsSaving = false;
       controls.forEach(control => { control.disabled = false; });
-      save.textContent = "Save settings";
+      save.textContent = t("settings_save");
     }
   } });
+  bindTranslation(save, () => { save.textContent = t(state.settingsSaving ? "settings_saving" : "settings_save"); });
   panel.replaceChildren(
-    el("p", { class: "muted", text: "Choose how much each job may use of your plan. Stronger models and higher effort are more careful but use the limits faster." }),
+    translatedText("p", { class: "muted" }, "settings_intro"),
     el("h3", { text: "Claude Code" }),
     el("div", { class: "table-wrap" }, el("table", { class: "plain" },
-      el("thead", {}, el("tr", {}, el("th", { text: "Job" }), el("th", { text: "Model" }), el("th", { text: "Effort" }))),
+      el("thead", {}, el("tr", {}, translatedText("th", {}, "settings_job"), translatedText("th", {}, "settings_model"), translatedText("th", {}, "settings_effort"))),
       el("tbody", {}, rows))),
-    el("p", { class: "small muted", text: "Applies from the next request in the chat. If it doesn't, start a new chat." }),
+    translatedText("p", { class: "small muted" }, "settings_next_chat"),
     el("h3", { text: "Codex" }),
-    el("p", { class: "small muted", text: "Codex uses one model for the whole workspace. It reads this setting only after you trust this folder in Codex." }),
+    translatedText("p", { class: "small muted" }, "settings_codex_help"),
     el("div", { class: "card" },
       el("div", { class: "grid2" },
-        el("label", {}, "Model (as named in the Codex model menu)", codexModel),
-        el("label", {}, "Effort", select(data.efforts, EFFORT_LABELS, draft.codex.effort,
+        el("label", {}, translatedText("span", {}, "settings_codex_model"), codexModel),
+        el("label", {}, translatedText("span", {}, "settings_effort"), select(data.efforts, EFFORT_LABELS, draft.codex.effort,
           (v) => updateDraft(draft.codex, "effort", v))))),
     el("div", { class: "savebar" }, dirty, save));
 }
