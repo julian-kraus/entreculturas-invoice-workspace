@@ -118,6 +118,31 @@ def test_long_report_wraps_and_renders_all_pages(tmp_path):
                 assert 40 <= bottom <= top <= page.get_height() - 40
 
 
+MISSING_GLYPHS = "Some characters could not be shown in this PDF. Check the original document."
+
+
+@pytest.mark.parametrize("text", ["株式会社", "فاتورة", "Receipt \U0001F600"])
+def test_characters_the_font_lacks_are_reported(tmp_path, text):
+    result = {"invoice": "one", "file": "factura.pdf", "summary": "Resumen",
+              "rule_results": [{"rule_id": "r", "name": "Supplier", "outcome": "unclear", "message": text}],
+              "questions": []}
+    target = tmp_path / "report.pdf"
+    create_invoice_pdf(result, [], [Image.new("RGB", (200, 300), "white")], target)
+    first_page = " ".join(pdfium.PdfDocument(target)[0].get_textpage().get_text_range().split())
+    assert MISSING_GLYPHS in first_page
+    assert first_page.index(MISSING_GLYPHS) < first_page.index("Resumen")
+    assert "Supplier" in first_page
+
+
+def test_supported_characters_add_no_notice(tmp_path):
+    result = {"invoice": "one", "file": "factura.pdf", "summary": "España € ¿Por qué? Ünïcödé",
+              "rule_results": [], "questions": ["Línea\nsegunda\tcolumna"]}
+    target = tmp_path / "report.pdf"
+    create_invoice_pdf(result, [], [Image.new("RGB", (200, 300), "white")], target)
+    text = " ".join(page.get_textpage().get_text_range() for page in pdfium.PdfDocument(target))
+    assert "could not be shown" not in text
+
+
 from test_export import add_invoice, bare_project, http, workspace  # noqa: E402, F401
 
 

@@ -9,7 +9,28 @@ FONT = Path(__file__).parent / "fonts" / "NotoSans.ttf"
 TEXT = {"title": "Invoice findings", "document": "Document", "review": "Review",
         "draft": "Draft", "confirmed": "Confirmed", "contents": "Contents", "summary": "Summary",
         "findings": "Findings", "questions": "Questions", "empty": "None", "page": "Page", "mark": "mark",
-        "passed": "Passed", "failed": "Failed", "unclear": "Unclear", "not_applicable": "Not applicable"}
+        "passed": "Passed", "failed": "Failed", "unclear": "Unclear", "not_applicable": "Not applicable",
+        "missing_glyphs": "Some characters could not be shown in this PDF. Check the original document."}
+
+
+def _texts(value):
+    """Every string inside the report data, however deeply nested."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _texts(item)
+
+
+def _has_missing_glyphs(texts, cmap) -> bool:
+    # The font cannot draw these characters and fpdf2 only logs them, so the
+    # report says so instead of dropping them silently. Whitespace and control
+    # characters are layout, not glyphs.
+    return any(ord(char) not in cmap and not char.isspace() and char.isprintable()
+               for text in texts for char in text)
 
 
 def create_invoice_pdf(result, marks, images, target):
@@ -28,7 +49,10 @@ def create_invoice_pdf(result, marks, images, target):
         pdf.multi_cell(0, 6, str(value), link=link)
         pdf.ln(2)
 
-    paragraph(f'{TEXT["document"]}: {result.get("display_file") or result.get("file") or result.get("invoice", "")}')
+    document = result.get("display_file") or result.get("file") or result.get("invoice", "")
+    if _has_missing_glyphs(_texts([document, sections, result.get("coverage")]), pdf.fonts["noto"].cmap):
+        paragraph(TEXT["missing_glyphs"])
+    paragraph(f'{TEXT["document"]}: {document}')
     status = TEXT["confirmed"] if (result.get("review") or {}).get("status") == "confirmed" else TEXT["draft"]
     paragraph(f'{TEXT["review"]}: {status}')
     paragraph(f'Check result: {result.get("status", "") or "Not checked"}')
