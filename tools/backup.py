@@ -17,6 +17,7 @@ ITEMS = ('projects', 'workspace.json', 'assistant-settings.local.json', 'assista
 MANIFEST = 'manifest.json'
 # Recognize the shipped defaults even when this standalone tool is copied to
 # an installation without Git metadata. Unknown versions remain conflicts.
+# The checksum is of the file with LF line endings (see same_lines).
 SHIPPED_SETTINGS_SHA256 = '65331fd0879cb4265d333c0fd7dd98ad5fad5f857afe69569ad61231478a5196'
 _held = threading.local()
 
@@ -143,6 +144,17 @@ def verify(backup):
     return actual
 
 
+def lf(data):
+    """Text bytes with CRLF line endings normalized to LF."""
+    return data.replace(b'\r\n', b'\n')
+
+
+def same_lines(data, other):
+    # Git for Windows can check text out with CRLF line endings, which does
+    # not make the shipped settings a customized copy.
+    return other is not None and lf(data) == lf(other)
+
+
 def shipped_settings():
     # A modified checkout must not turn its own settings into the baseline.
     # A copied tool can also use its invoking checkout if it is the same tool.
@@ -188,8 +200,9 @@ def _restore(root, backup, replace, *, backup_current=True, exclude=()):
     conflicts = [item for item in paths if (root / item).exists() or (root / item).is_symlink()]
     settings = root / 'assistant-settings.json'
     if ('assistant-settings.json' in conflicts and not settings.is_symlink()
-            and settings.is_file() and (digest(settings) == SHIPPED_SETTINGS_SHA256
-                                        or settings.read_bytes() == shipped_settings())):
+            and settings.is_file()
+            and (hashlib.sha256(lf(settings.read_bytes())).hexdigest() == SHIPPED_SETTINGS_SHA256
+                 or same_lines(settings.read_bytes(), shipped_settings()))):
         conflicts.remove('assistant-settings.json')
     if conflicts and not replace:
         print(json.dumps({'conflicts': conflicts, 'message': 'Nothing restored. Use --replace to save current data and replace these paths.'}, ensure_ascii=False))

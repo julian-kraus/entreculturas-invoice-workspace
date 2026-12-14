@@ -441,3 +441,23 @@ def test_standalone_preflight_does_not_create_bytecode(tmp_path):
                             capture_output=True, text=True)
     assert result.returncode != 0
     assert not (tool_dir / '__pycache__').exists()
+
+
+def test_update_treats_crlf_copy_of_shipped_settings_as_unmodified(repositories):
+    # Git for Windows may check the shipped file out with CRLF line endings.
+    root = repositories
+    source = root.parent / 'source'
+    (source / 'assistant-settings.json').write_bytes(b'{\n  "default": true\n}\n')
+    with (source / '.gitignore').open('a') as ignore:
+        ignore.write('/assistant-settings.local.json\n')
+    git(source, 'add', 'assistant-settings.json', '.gitignore')
+    git(source, 'commit', '-m', 'settings')
+    git(source, 'push')
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    update.run_update(root, sync=lambda root: None, port=port)
+    (root / 'assistant-settings.json').write_bytes(b'{\r\n  "default": true\r\n}\r\n')
+    update.run_update(root, sync=lambda root: None, port=port)
+    assert not (root / 'assistant-settings.local.json').exists()
+    assert (root / 'assistant-settings.json').read_bytes() == b'{\n  "default": true\n}\n'

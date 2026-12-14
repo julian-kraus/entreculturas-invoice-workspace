@@ -120,7 +120,7 @@ def _run_update(root, sync, fetch, port):
         settings_path = root / 'assistant-settings.json'
         original = git(root, 'show', 'HEAD:assistant-settings.json', check=False)
         customized = (original.returncode == 0 and settings_path.is_file()
-                      and settings_path.read_bytes() != original.stdout.encode())
+                      and not backup.same_lines(settings_path.read_bytes(), original.stdout.encode()))
         local = root / 'assistant-settings.local.json'
         if customized and local.exists() and local.read_bytes() != settings_path.read_bytes():
             raise RuntimeError('Both assistant settings files contain different preferences. Resolve them before updating.')

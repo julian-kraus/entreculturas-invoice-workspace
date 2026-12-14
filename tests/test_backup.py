@@ -222,3 +222,37 @@ def test_copied_tool_recognizes_defaults_from_installation_without_git(tmp_path)
     result = subprocess.run([sys.executable, str(copied_tool), 'restore', str(backup)], cwd=target, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     assert settings.read_bytes() == (source / 'assistant-settings.json').read_bytes()
+
+
+def crlf(data):
+    return data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+
+
+def test_copied_tool_treats_crlf_shipped_settings_as_unmodified(tmp_path):
+    # Git for Windows may check the shipped file out with CRLF line endings.
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir(); target.mkdir(); seed(source)
+    backup = Path(json.loads(run(source, 'create').stdout)['backup'])
+    (target / 'tools').mkdir()
+    copied_tool = target / 'tools/backup.py'
+    copied_tool.write_bytes(TOOL.read_bytes())
+    settings = target / 'assistant-settings.json'
+    settings.write_bytes(crlf((TOOL.parent.parent / 'assistant-settings.json').read_bytes()))
+    assert b'\r\n' in settings.read_bytes()
+    result = subprocess.run([sys.executable, str(copied_tool), 'restore', str(backup)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert settings.read_bytes() == (source / 'assistant-settings.json').read_bytes()
+
+
+def test_crlf_copy_of_checkout_settings_is_unmodified(tmp_path, monkeypatch):
+    sys.path.insert(0, str(TOOL.parent))
+    import backup
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir(); target.mkdir(); seed(source)
+    saved = backup.create(source, source / 'backups')
+    # Compare with the checkout's own copy rather than the pinned checksum.
+    monkeypatch.setattr(backup, 'SHIPPED_SETTINGS_SHA256', '0' * 64)
+    settings = target / 'assistant-settings.json'
+    settings.write_bytes(crlf(backup.shipped_settings()))
+    assert backup.restore(target, saved, False, backup_current=False)
+    assert settings.read_bytes() == (source / 'assistant-settings.json').read_bytes()
