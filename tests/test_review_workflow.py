@@ -318,7 +318,9 @@ def test_legacy_recalculation_leaves_confirmed_result_untouched(project):
     assert stored == legacy
     assert after["revision"] == before["revision"]
     assert after["candidate"]["result"]["coverage"]["state"] == "unknown"
-    assert after["candidate"]["result"]["status"] == "needs a look"
+    # Unknown coverage of a result saved before coverage tracking is not a
+    # reason to downgrade it.
+    assert after["candidate"]["result"]["status"] == "passes"
 
 
 def test_recheck_does_not_replace_staff_draft_with_coverage(project):

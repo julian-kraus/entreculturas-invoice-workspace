@@ -120,3 +120,37 @@ def test_workbook_exports_legacy_coverage_without_rewriting_result(project, monk
     rows = list(book['Fields'].values)
     assert ('receipt-a', 'invoice_number', None, 'not checked', None) in rows
     assert path.read_bytes() == before
+
+
+def _as_legacy(project, invoice_id):
+    """Strip the fields that only results saved by the current version carry."""
+    path = common.result_path(project, invoice_id)
+    stored = common.load_json(path)
+    for key in ('coverage_marker', 'checked_rule_fingerprints', 'coverage'):
+        stored.pop(key, None)
+    common.save_json(path, stored)
+    return path
+
+
+def test_legacy_passing_result_keeps_passes_after_recalculate_and_review(project):
+    results.save(project, 'receipt-a', draft())
+    path = common.result_path(project, 'receipt-a')
+    assert common.load_json(path)['status'] == 'passes'
+    _as_legacy(project, 'receipt-a')
+
+    results.recalculate(project, 'receipt-a')
+    assert common.load_json(path)['status'] == 'passes'
+
+    _as_legacy(project, 'receipt-a')
+    revision = results.detail_state(project, 'receipt-a')['revision']
+    results.save_review(project, 'receipt-a', {'status': 'confirmed', 'revision': revision,
+                                               'fields': {}, 'rules': {}, 'rule_reasons': {}})
+    assert common.load_json(path)['status'] == 'passes'
+
+
+def test_missing_field_needs_a_look_only_when_coverage_is_tracked(project):
+    reading = draft()
+    del reading['fields']['payment_date']
+    checked = checks.evaluate(reading | {'coverage_marker': 1}, common.load_config(project), {})
+    assert checked['status'] == 'needs a look'
+    assert checks.evaluate(reading, common.load_config(project), {})['status'] == 'passes'

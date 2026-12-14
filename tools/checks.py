@@ -357,7 +357,10 @@ def evaluate(result: dict, config: dict, duplicates: dict[str, list[str]]) -> di
         status = "no applicable rules"
     elif failed_errors:
         status = "fails rules"
-    elif needs_look or uncertain or result.get("questions") or coverage["state"] != "complete":
+    elif (needs_look or uncertain or result.get("questions")
+          or (result.get("coverage_marker") and coverage["state"] != "complete")):
+        # Results saved before coverage tracking have no marker, so their
+        # coverage is unknown; that alone must not downgrade them.
         status = "needs a look"
     else:
         status = "passes"
