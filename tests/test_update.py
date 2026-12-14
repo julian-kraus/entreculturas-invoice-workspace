@@ -21,6 +21,18 @@ def git(root, *args):
     return subprocess.run(['git', *args], cwd=root, check=True, capture_output=True, text=True).stdout.strip()
 
 
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
+
+
+def run_update(root, **options):
+    # The default port belongs to a workspace server that may be running.
+    options.setdefault('port', free_port())
+    return update.run_update(root, **options)
+
+
 @pytest.fixture
 def repositories(tmp_path):
     remote = tmp_path / 'remote.git'
@@ -60,7 +72,7 @@ def repositories(tmp_path):
 def test_legacy_update_preserves_staff_data(repositories):
     root = repositories
     before = {p.relative_to(root): p.read_bytes() for p in (root / 'projects').rglob('*') if p.is_file()}
-    update.run_update(root, sync=lambda root: None)
+    run_update(root, sync=lambda root: None)
     assert (root / 'app.txt').read_text() == 'new code'
     assert {p.relative_to(root): p.read_bytes() for p in (root / 'projects').rglob('*') if p.is_file()} == before
 
@@ -72,7 +84,7 @@ def test_failure_rolls_back(repositories):
     def fail(root):
         raise RuntimeError('sync failed')
     with pytest.raises(RuntimeError, match='sync failed.*backup'):
-        update.run_update(root, sync=fail)
+        run_update(root, sync=fail)
     assert git(root, 'rev-parse', 'HEAD') == old
     assert (root / 'projects/example/rules.json').read_text() == 'custom rules'
     assert git(root, 'status', '--porcelain', '--untracked-files=all') == status
@@ -97,7 +109,7 @@ def test_update_reserves_workspace_during_merge_and_sync(repositories, monkeypat
         return original_git(root, *args, **kwargs)
 
     monkeypatch.setattr(update, 'git', checked_git)
-    update.run_update(repositories, sync=lambda root: assert_detection_blocked('sync'))
+    run_update(repositories, sync=lambda root: assert_detection_blocked('sync'))
     assert observed == ['merge', 'sync']
     connection = update.backup.detection_guard_connection(repositories, exclusive=False)
     connection.close()
@@ -107,7 +119,7 @@ def test_update_refuses_active_detection_and_releases_guard_on_failure(repositor
     connection = update.backup.detection_guard_connection(repositories, exclusive=False)
     try:
         with pytest.raises(RuntimeError, match='Rule detection is running'):
-            update.run_update(repositories, sync=lambda root: None)
+            run_update(repositories, sync=lambda root: None)
         assert (repositories / 'app.txt').read_text() == 'old code'
     finally:
         connection.close()
@@ -116,7 +128,7 @@ def test_update_refuses_active_detection_and_releases_guard_on_failure(repositor
         raise RuntimeError('sync failed')
 
     with pytest.raises(RuntimeError, match='sync failed'):
-        update.run_update(repositories, sync=fail)
+        run_update(repositories, sync=fail)
     connection = update.backup.detection_guard_connection(repositories, exclusive=False)
     connection.close()
 
@@ -125,8 +137,8 @@ def test_legacy_update_ignores_only_its_detection_reservation(repositories):
     tools = repositories / '.tools'
     tools.mkdir()
     (tools / 'unrelated.txt').write_text('keep visible')
-    update.run_update(repositories, sync=lambda root: None)
-    update.run_update(repositories, sync=lambda root: None)
+    run_update(repositories, sync=lambda root: None)
+    run_update(repositories, sync=lambda root: None)
 
     status = git(repositories, 'status', '--porcelain', '--untracked-files=all')
     assert '?? .tools/unrelated.txt' in status
@@ -149,7 +161,7 @@ def test_update_refuses_upstream_tracking_detection_reservation(repositories, su
     rules = (repositories / 'projects/example/rules.json').read_bytes()
 
     with pytest.raises(RuntimeError, match='upstream tracks a detection reservation'):
-        update.run_update(repositories, sync=lambda root: None)
+        run_update(repositories, sync=lambda root: None)
 
     assert git(repositories, 'rev-parse', 'HEAD') == before
     assert (repositories / 'projects/example/rules.json').read_bytes() == rules
@@ -173,7 +185,7 @@ def test_update_merges_only_the_validated_upstream_commit(repositories, monkeypa
         return original_git(root, *args, **kwargs)
 
     monkeypatch.setattr(update, 'git', update_remote_before_merge)
-    update.run_update(repositories, sync=lambda root: None)
+    run_update(repositories, sync=lambda root: None)
     assert git(repositories, 'rev-parse', 'HEAD') == safe_head
     assert git(repositories, 'rev-parse', '@{upstream}') != safe_head
     assert (repositories / '.tools/detection-guard.sqlite3').read_bytes() != b'changed upstream after validation'
@@ -190,7 +202,7 @@ def test_update_refuses_upstream_replacement_of_tools_directory(repositories):
     git(source, 'push')
     before = git(repositories, 'rev-parse', 'HEAD')
     with pytest.raises(RuntimeError, match='upstream replaces the local tools directory'):
-        update.run_update(repositories, sync=lambda root: None)
+        run_update(repositories, sync=lambda root: None)
     assert git(repositories, 'rev-parse', 'HEAD') == before
     assert not (repositories / 'backups').exists()
 
@@ -299,7 +311,7 @@ def test_local_application_edit_refused(repositories):
     (root / 'app.txt').write_text('local edit')
     old = git(root, 'rev-parse', 'HEAD')
     with pytest.raises(RuntimeError, match='local'):
-        update.run_update(root, sync=lambda root: None)
+        run_update(root, sync=lambda root: None)
     assert git(root, 'rev-parse', 'HEAD') == old
     assert (root / 'app.txt').read_text() == 'local edit'
 
@@ -311,15 +323,15 @@ def test_running_server_refused(repositories):
         listener.listen()
         old = git(repositories, 'rev-parse', 'HEAD')
         with pytest.raises(RuntimeError, match='Close the workspace server'):
-            update.run_update(repositories, sync=lambda root: None, port=listener.getsockname()[1])
+            run_update(repositories, sync=lambda root: None, port=listener.getsockname()[1])
         assert git(repositories, 'rev-parse', 'HEAD') == old
 
 
 def test_current_layout_update(repositories):
     root = repositories
-    update.run_update(root, sync=lambda root: None)
+    run_update(root, sync=lambda root: None)
     before = {p.relative_to(root): p.read_bytes() for p in (root / 'projects').rglob('*') if p.is_file()}
-    update.run_update(root, sync=lambda root: None)
+    run_update(root, sync=lambda root: None)
     assert {p.relative_to(root): p.read_bytes() for p in (root / 'projects').rglob('*') if p.is_file()} == before
 
 
@@ -332,7 +344,7 @@ def test_diverged_branch_refused(repositories):
     git(root, 'commit', '-m', 'local')
     old = git(root, 'rev-parse', 'HEAD')
     with pytest.raises(RuntimeError, match='diverged'):
-        update.run_update(root, sync=lambda root: None)
+        run_update(root, sync=lambda root: None)
     assert git(root, 'rev-parse', 'HEAD') == old
     assert (root / 'projects/example/rules.json').read_text() == 'custom rules'
 
@@ -347,7 +359,7 @@ def test_failure_after_sync_changes_tracked_file_rolls_back(repositories):
         raise RuntimeError('sync failed')
 
     with pytest.raises(RuntimeError, match='sync failed.*backup'):
-        update.run_update(root, sync=fail)
+        run_update(root, sync=fail)
     assert git(root, 'rev-parse', 'HEAD') == old
     assert (root / 'app.txt').read_text() == 'old code'
     assert {p.relative_to(root): p.read_bytes() for p in (root / 'projects').rglob('*') if p.is_file()} == before
@@ -380,7 +392,7 @@ def test_updated_server_serves_synthetic_review(tmp_path):
     (project / 'history.jsonl').write_text('{"action":"synthetic review"}\n')
     (project / '.hidden').write_text('hidden')
     before = {p.relative_to(install): p.read_bytes() for p in project.rglob('*') if p.is_file()}
-    update.run_update(install, sync=lambda root: None)
+    run_update(install, sync=lambda root: None)
     assert {p.relative_to(install): p.read_bytes() for p in project.rglob('*') if p.is_file()} == before
     code = ("import sys; sys.path[:0]=['app','tools']; import server; "
             "s=server.ThreadingHTTPServer(('127.0.0.1',0),server.Handler); "
@@ -421,9 +433,9 @@ def test_update_migrates_custom_settings_without_extra_backup(repositories):
     git(source, 'add', 'assistant-settings.json', '.gitignore')
     git(source, 'commit', '-m', 'settings')
     git(source, 'push')
-    update.run_update(root, sync=lambda root: None)
+    run_update(root, sync=lambda root: None)
     (root / 'assistant-settings.json').write_text('custom')
-    update.run_update(root, sync=lambda root: None)
+    run_update(root, sync=lambda root: None)
     assert (root / 'assistant-settings.json').read_text() == 'default'
     assert (root / 'assistant-settings.local.json').read_text() == 'custom'
     assert git(root, 'status', '--porcelain') == ''
@@ -453,11 +465,8 @@ def test_update_treats_crlf_copy_of_shipped_settings_as_unmodified(repositories)
     git(source, 'add', 'assistant-settings.json', '.gitignore')
     git(source, 'commit', '-m', 'settings')
     git(source, 'push')
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        port = probe.getsockname()[1]
-    update.run_update(root, sync=lambda root: None, port=port)
+    run_update(root, sync=lambda root: None)
     (root / 'assistant-settings.json').write_bytes(b'{\r\n  "default": true\r\n}\r\n')
-    update.run_update(root, sync=lambda root: None, port=port)
+    run_update(root, sync=lambda root: None)
     assert not (root / 'assistant-settings.local.json').exists()
     assert (root / 'assistant-settings.json').read_bytes() == b'{\n  "default": true\n}\n'
