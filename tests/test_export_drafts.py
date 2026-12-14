@@ -47,7 +47,7 @@ def test_draft_option_api_and_history(http):
     data = ok(http(f"/api/exports/rows?{query}")).json()
     assert data["row_count"] == 2
     assert data["left_out_invoices"] == [{"id": "unchecked", "invoice": "unchecked", "filename": "unchecked.png", "file": "unchecked.png", "reason": "not checked yet"}]
-    assert ok(http(f"/api/exports/download?{query}&format=csv"))
+    assert ok(http(f"/api/exports/download?{query}&format=csv", send_origin=True))
     assert history(slug, "export downloaded")[-1]["detail"]["include_drafts"] is True
     assert http(f"/api/exports/rows?{query[:-4]}wrong").status == 400
     lay = layout(("Number", "field:invoice_number"), locale="en")

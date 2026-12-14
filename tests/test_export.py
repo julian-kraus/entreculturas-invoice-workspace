@@ -573,13 +573,18 @@ def http(workspace, request):
     assert token_match, "The workspace page must expose its session token"
     token = token_match.group(1)
 
-    def call(path, data=None, method=None, query=None):
+    def call(path, data=None, method=None, query=None, send_origin=None):
         if query:
             path += ("&" if "?" in path else "?") + urlencode(query)
         raw = json.dumps(data).encode() if data is not None else None
-        request = Request(f"http://127.0.0.1:{httpd.server_port}{path}", data=raw, method=method,
-                          headers={"Content-Type": "application/json", "Origin": origin,
-                                   "X-Workspace-Token": token})
+        # Browsers send Origin on same-origin POST and PUT but not on GET.
+        # send_origin=True imitates a local client that is not a browser.
+        if send_origin is None:
+            send_origin = (method or ("POST" if raw is not None else "GET")) != "GET"
+        headers = {"Content-Type": "application/json", "X-Workspace-Token": token}
+        if send_origin:
+            headers["Origin"] = origin
+        request = Request(f"http://127.0.0.1:{httpd.server_port}{path}", data=raw, method=method, headers=headers)
         try:
             with urlopen(request, timeout=10) as response:
                 return Response(response.status, response.headers, response.read())
@@ -699,7 +704,7 @@ def test_download_xlsx_and_csv(http):
     slug = setup_project()
     scenario(slug)
     query = f"project={slug}&layout=expense-list&invoices=f-1,f-2,v-1,pend"
-    xlsx = ok(http(f"/api/exports/download?{query}&format=xlsx"))
+    xlsx = ok(http(f"/api/exports/download?{query}&format=xlsx", send_origin=True))
     assert xlsx.headers.get_content_type() == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     assert "attachment" in xlsx.headers.get("Content-Disposition", "")
     sheet = load_workbook(io.BytesIO(xlsx.body)).active
@@ -708,7 +713,7 @@ def test_download_xlsx_and_csv(http):
     assert len(rows) == 5
     assert isinstance(rows[1][8], (int, float)) and rows[1][8] == 1200
     assert isinstance(rows[1][1], (datetime, date))
-    csv_reply = ok(http(f"/api/exports/download?{query}&format=csv"))
+    csv_reply = ok(http(f"/api/exports/download?{query}&format=csv", send_origin=True))
     assert csv_reply.headers.get_content_type() == "text/csv"
     assert "attachment" in csv_reply.headers.get("Content-Disposition", "")
     parsed = list(csv.reader(io.StringIO(csv_reply.body.decode("utf-8-sig")), delimiter=";"))
@@ -733,7 +738,7 @@ def test_bad_parameters_are_refused(http, query):
     add_invoice(slug, "f-1", number="F-1")
     for route in ("/api/exports/rows", "/api/exports/download"):
         extra = "&format=xlsx" if route.endswith("download") else ""
-        reply = http(f"{route}?project={slug}&{query}{extra}")
+        reply = http(f"{route}?project={slug}&{query}{extra}", send_origin=True)
         assert reply.status == 400, (route, query, reply.status)
         assert reply.json().get("error")
 
@@ -741,9 +746,9 @@ def test_bad_parameters_are_refused(http, query):
 def test_bad_download_format_and_bad_layout_file_id(http):
     slug = setup_project()
     add_invoice(slug, "f-1")
-    assert http(f"/api/exports/download?project={slug}&layout=expense-list&format=pdf").status == 400
-    assert http(f"/api/exports/layout-file?project={slug}&layout=../x").status == 400
-    assert http(f"/api/exports/layout-file?project={slug}&layout=no-such-layout").status == 400
+    assert http(f"/api/exports/download?project={slug}&layout=expense-list&format=pdf", send_origin=True).status == 400
+    assert http(f"/api/exports/layout-file?project={slug}&layout=../x", {}, method="POST").status == 400
+    assert http(f"/api/exports/layout-file?project={slug}&layout=no-such-layout", {}, method="POST").status == 400
 
 
 def test_layout_file_download(http):
@@ -751,7 +756,10 @@ def test_layout_file_download(http):
     mine = layout(("Proveedor", "field:supplier"), ("Vacía", "blank"), ("Fuente", "constant:AEXCID"),
                   layout_id="mine", name="Mi lista", locale="en", sort=["supplier"])
     ok(http(f"/api/exports?project={slug}", {"value": [mine]}, method="PUT"))
-    reply = ok(http(f"/api/exports/layout-file?project={slug}&layout=mine"))
+    # A browser sends no Origin on a same-origin GET, so the protected
+    # download is refused that way and the page must use POST.
+    assert http(f"/api/exports/layout-file?project={slug}&layout=mine").status == 403
+    reply = ok(http(f"/api/exports/layout-file?project={slug}&layout=mine", {}, method="POST"))
     assert "attachment" in reply.headers.get("Content-Disposition", "")
     data = reply.json()
     assert data["format"] == LAYOUT_FORMAT
@@ -760,6 +768,17 @@ def test_layout_file_download(http):
     assert data["layout"]["sort"] == ["supplier"]
     assert [(c["header"], c["source"]) for c in data["layout"]["columns"]] == [
         ("Proveedor", "field:supplier"), ("Vacía", "blank"), ("Fuente", "constant:AEXCID")]
+
+
+def test_page_downloads_never_use_get():
+    # The server refuses protected downloads requested with GET, because
+    # browsers send no Origin then. Both download helpers must always POST.
+    for name in ("export-layouts.js", "workspace.js"):
+        source = (ROOT / "app" / name).read_text()
+        start = source.index("async function download(")
+        body = source[start:source.index("\n}\n", start)]
+        assert '"GET"' not in body, name
+        assert 'method: "POST"' in body, name
 
 
 def test_import_layout_wrong_format_gives_clear_message(http):
@@ -777,7 +796,7 @@ def test_import_layout_gives_fresh_id_and_does_not_save(http, ex):
     slug = bare_project()
     ok(http(f"/api/exports?project={slug}", {"value": [ex.default_layout()]}, method="PUT"))
     raw = exports_file(slug).read_bytes()
-    file = ok(http(f"/api/exports/layout-file?project={slug}&layout=expense-list")).json()
+    file = ok(http(f"/api/exports/layout-file?project={slug}&layout=expense-list", {}, method="POST")).json()
     reply = ok(http(f"/api/exports/import?project={slug}", {"file": file}, method="POST")).json()
     imported = reply["layout"]
     assert imported["id"] != "expense-list"
@@ -796,7 +815,7 @@ def test_layout_imported_into_project_missing_a_field_gives_empty_cells(http):
     mine = layout(("Factura", "field:invoice_number"), ("Proveedor", "field:supplier"),
                   ("Total EUR", "computed:total_eur"), layout_id="mine", name="Mi lista")
     ok(http(f"/api/exports?project={source}", {"value": [mine]}, method="PUT"))
-    file = ok(http(f"/api/exports/layout-file?project={source}&layout=mine")).json()
+    file = ok(http(f"/api/exports/layout-file?project={source}&layout=mine", {}, method="POST")).json()
     reply = ok(http(f"/api/exports/import?project={target}", {"file": file}, method="POST")).json()
     assert reply["unavailable"] == ["Factura"]
     imported = reply["layout"]
@@ -863,7 +882,7 @@ def test_invalid_exports_part_in_setup_is_refused(workspace, ex, exports):
 
 def test_setup_endpoint_includes_exports(http, ex):
     slug = project.create("Asociación Ejemplo Sur", None)
-    reply = ok(http(f"/api/export/setup.json?project={slug}")).json()
+    reply = ok(http(f"/api/export/setup.json?project={slug}", {}, method="POST")).json()
     assert reply["format"] == SETUP_FORMAT
     assert reply["exports"] == [ex.default_layout()]
 

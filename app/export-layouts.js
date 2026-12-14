@@ -139,7 +139,7 @@ function picker() {
       layout ? action("export_duplicate_layout", () => add(layout)) : null,
       layout ? action("export_delete_layout", remove) : null,
       saved ? label("button", "export_download_layout", { type: "button", class: "ghost", "data-needs-save": "1", disabled: state.exportDirty,
-        onclick: () => download(`/api/exports/layout-file?${new URLSearchParams({ layout: layout.id })}`).catch(error => notify(() => error.translation ? error.translation() : error.message, true)) }) : null,
+        onclick: () => download(`/api/exports/layout-file?${new URLSearchParams({ layout: layout.id })}`, {}).catch(error => notify(() => error.translation ? error.translation() : error.message, true)) }) : null,
       action("export_import_layout", () => file.click()), file));
   return el("div", { class: "layout-picker" },
     el("div", { class: "toolbar" },
@@ -485,8 +485,8 @@ async function loadPreview() {
 }
 
 async function download(path, body) {
-  const options = body === undefined ? { method: "GET", headers: authHeaders() } :
-    { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  // Protected downloads need POST: browsers send no Origin on a same-origin GET.
+  const options = { method: "POST", headers: { ...authHeaders(), "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) };
   const response = await fetch(projectUrl(path), options);
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
