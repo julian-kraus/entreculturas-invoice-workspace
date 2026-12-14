@@ -587,11 +587,11 @@ function renderDetail(filename) {
     control.focus({ preventScroll: true });
     control.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
-  container.replaceChildren(header, copiedHint, sourceMissing ? translatedText("p", "invoice_source_missing_help", { role: "status", class: "empty" }) : null, context,
+  container.replaceChildren(...[header, copiedHint, sourceMissing ? translatedText("p", "invoice_source_missing_help", { role: "status", class: "empty" }) : null, context,
     ...(!result.source_digest ? [translatedText("p", "review_missing_fingerprint", { class: "muted small" })] : []),
     ...(candidate && !editingCandidate ? [candidatePanel(result, candidate, project, id, sourceMissing)] : []),
     el("div", { class: pages?.length ? "detail-grid has-pages" : "detail-grid" },
-      review, pagesError ? el("p", { class: "empty", text: pagesError }) : viewer(pages, marks, "invoice", returnToCard)), reviewSection);
+      review, pagesError ? el("p", { class: "empty", text: pagesError }) : viewer(pages, marks, "invoice", returnToCard)), reviewSection].filter(Boolean));
 }
 
 function coverageDetails(result) {
@@ -600,16 +600,16 @@ function coverageDetails(result) {
   const node = el("div", { class: "small muted" });
   return bindTranslation(node, () => {
     if (coverageState(result) === "unknown") {
-      node.replaceChildren(el("p", { text: t("coverage_unknown_help") }),
-        coverage.outdated_rules?.length ? el("p", { text: t("coverage_outdated_summary", { names: coverage.outdated_rules.join(", ") }) }) : null);
+      node.replaceChildren(...[el("p", { text: t("coverage_unknown_help") }),
+        coverage.outdated_rules?.length ? el("p", { text: t("coverage_outdated_summary", { names: coverage.outdated_rules.join(", ") }) }) : null].filter(Boolean));
       return;
     }
     const missing = [...(coverage.unchecked_fields || []).map(name => t("coverage_field_unchecked", { name })),
       ...(coverage.unjudged_visual_rules || []).map(name => t("coverage_visual_unchecked", { name })),
       ...(coverage.unjudged_rules || []).map(name => t("coverage_rule_unchecked", { name })),
       ...(coverage.outdated_rules || []).map(name => t("coverage_rule_outdated", { name }))];
-    node.replaceChildren(el("p", { text: t("coverage_incomplete_help") }),
-      missing.length ? el("ul", {}, missing.map(text => el("li", { text }))) : null);
+    node.replaceChildren(...[el("p", { text: t("coverage_incomplete_help") }),
+      missing.length ? el("ul", {}, missing.map(text => el("li", { text }))) : null].filter(Boolean));
   });
 }
 

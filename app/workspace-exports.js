@@ -385,7 +385,7 @@ export async function loadExports() {
   const reportButton = translatedText(workbookButton("", "/api/report", project), "export_project_workbook");
   reportButton.disabled = !invoices.length;
   const invoiceOptions = errorMessage ? null : invoiceExports(invoices, project);
-  panel.replaceChildren(
+  panel.replaceChildren(...[
     el("section", { class: "card" }, translatedText(el("h3"), "export_project_results"),
       errorMessage ? exportMessage(errorMessage) : translatedText(exportMessage(""), invoices.length ? "export_project_description" : "export_project_empty"),
       el("div", { class: "action-row" }, reportButton)),
@@ -396,6 +396,6 @@ export async function loadExports() {
         translatedText(downloadLink("", "/api/export/setup.json", project), "export_setup_json"),
         translatedText(downloadLink("", "/api/export/rules.zip", project), "export_rules_zip"),
         translatedText(workbookButton("", "/api/export/setup.xlsx", project), "export_setup_workbook")), setupImport(project)),
-    feedbackExports(project), feedbackExport(project), historyExports(project));
+    feedbackExports(project), feedbackExport(project), historyExports(project)].filter(Boolean));
   await invoiceOptions?.loadSelected?.();
 }

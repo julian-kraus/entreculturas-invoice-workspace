@@ -1,5 +1,7 @@
 """Evidence controls operate on a disposable invoice and preserve reviewer choices."""
+import re
 import threading
+from pathlib import Path
 
 import pytest
 from test_project_workflow import api, workspace, image_upload, complete_reading
@@ -178,3 +180,53 @@ def test_shared_marks_match_location_and_unmarked_rule_does_not_claim_supplier_m
         http.shutdown()
         thread.join(timeout=3)
         http.server_close()
+
+
+DOM_INSERT = re.compile(r'\.(?:replaceChildren|append|prepend|before|after|replaceWith)\(')
+
+
+def _top_level_arguments(source, start):
+    """Split a call's arguments at depth 0; nested brackets and strings are blanked."""
+    args, current, depth, index = [], [], 1, start
+    while True:
+        char = source[index]
+        if char in '"\'`':
+            end = index + 1
+            while source[end] != char:
+                end += 2 if source[end] == '\\' else 1
+            if depth == 1:
+                current.append('""')
+            index = end + 1
+            continue
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            depth -= 1
+            if depth == 0:
+                args.append(''.join(current).strip())
+                return args
+        elif char == ',' and depth == 1:
+            args.append(''.join(current).strip())
+            current = []
+            index += 1
+            continue
+        if depth == 1 or (depth == 2 and char in '([{'):
+            current.append(char)
+        index += 1
+
+
+def test_native_dom_insertions_never_receive_null():
+    # Native append and replaceChildren render null and undefined as text,
+    # so optional children must be filtered out first.
+    app = Path(__file__).resolve().parents[1] / 'app'
+    problems = []
+    for path in sorted(app.glob('*.js')):
+        source = path.read_text()
+        for match in DOM_INSERT.finditer(source):
+            for arg in _top_level_arguments(source, match.end()):
+                if arg.startswith('...'):
+                    continue
+                if re.search(r':\s*(?:null|undefined)\s*$', arg) or re.search(r'\?\.\s*\w+\s*$', arg):
+                    line = source.count('\n', 0, match.start()) + 1
+                    problems.append(f'{path.name}:{line}: {arg}')
+    assert not problems, problems
