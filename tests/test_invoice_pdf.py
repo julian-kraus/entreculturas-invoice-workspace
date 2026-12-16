@@ -81,3 +81,17 @@ def test_invoice_pdf_nested_export_route(http):
     response = http(f"/api/export/invoice/missing/pdf?project={slug}")
     assert response.status == 400
     assert "no result" in response.json()["error"].lower()
+
+
+def test_overlapping_pdf_downloads_are_complete_and_independent(http):
+    from concurrent.futures import ThreadPoolExecutor
+    slug = bare_project()
+    add_invoice(slug, "pdf-one", confirm=False)
+    with ThreadPoolExecutor(4) as pool:
+        responses = list(pool.map(lambda _: http(f"/api/export/invoice-pdf/pdf-one?project={slug}"), range(4)))
+    for response in responses:
+        assert response.status == 200
+        assert len(response.body) == int(response.headers["Content-Length"])
+        doc = pdfium.PdfDocument(response.body)
+        text = " ".join(page.get_textpage().get_text_range() for page in doc)
+        assert "pdf-one" in text and "Draft" in text
