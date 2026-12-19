@@ -446,8 +446,10 @@ class Handler(BaseHTTPRequestHandler):
             invoice_path = (path.removeprefix(invoice_pdf_export) if path.startswith(invoice_pdf_export)
                             else path.removeprefix(invoice_export).removesuffix("/pdf"))
             invoice_id = check_id(invoice_path, "invoice")
-            rendered = draw(slug, invoice_id, save_pages=False)
-            return self.send_file(ROOT / rendered["pdf"], download=True)
+            # A private folder per request: concurrent downloads must not share one file.
+            with tempfile.TemporaryDirectory(prefix="invoice-pdf-") as folder:
+                rendered = draw(slug, invoice_id, save_pages=False, out_dir=Path(folder))
+                return self.send_file(ROOT / rendered["pdf"], download=True)
         if path.startswith(invoice_export):
             invoice_id = check_id(path.removeprefix(invoice_export), "invoice")
             detail = result_store.detail_state(slug, invoice_id)
