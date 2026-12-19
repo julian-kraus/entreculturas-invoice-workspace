@@ -1,6 +1,7 @@
 """The invoice report shares reviewed notes and preserves evidence navigation."""
 from PIL import Image
 import sys
+import time
 import ctypes
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -83,15 +84,37 @@ def test_invoice_pdf_nested_export_route(http):
     assert "no result" in response.json()["error"].lower()
 
 
-def test_overlapping_pdf_downloads_are_complete_and_independent(http):
+def test_overlapping_pdf_downloads_are_complete_and_independent(http, monkeypatch):
+    """The second request starts while the first is still rendering; each gets its own file."""
+    import threading
     from concurrent.futures import ThreadPoolExecutor
+    import marks
     slug = bare_project()
     add_invoice(slug, "pdf-one", confirm=False)
-    with ThreadPoolExecutor(4) as pool:
-        responses = list(pool.map(lambda _: http(f"/api/export/invoice-pdf/pdf-one?project={slug}"), range(4)))
+    real_draw, folders = marks.draw, []
+    first_rendering = threading.Event()
+
+    def draw_in_own_folder(*args, **kwargs):
+        folders.append(kwargs.get("out_dir"))
+        if len(folders) == 1:
+            first_rendering.set()
+            time.sleep(0.5)  # keep the first request busy while the second one arrives
+        return real_draw(*args, **kwargs)
+
+    monkeypatch.setattr(marks, "draw", draw_in_own_folder)
+    url = f"/api/export/invoice-pdf/pdf-one?project={slug}"
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(http, url)
+        assert first_rendering.wait(10)
+        second = pool.submit(http, url)
+        responses = [first.result(), second.result()]
+    assert len(folders) == 2 and folders[0] != folders[1] and all(folders)
     for response in responses:
         assert response.status == 200
         assert len(response.body) == int(response.headers["Content-Length"])
         doc = pdfium.PdfDocument(response.body)
         text = " ".join(page.get_textpage().get_text_range() for page in doc)
         assert "pdf-one" in text and "Draft" in text
+        assert len(doc) >= 2  # the report plus the annotated original page
+        original = doc[len(doc) - 1]
+        assert list(original.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
