@@ -335,23 +335,22 @@ def test_unknown_invoice_id_is_an_error(ex):
 
 # -- TSV, CSV and Excel ------------------------------------------------------------
 
-def test_tsv_has_header_crlf_and_sanitized_cells(ex):
+def test_tsv_has_header_crlf_and_preserves_cell_contents(ex):
     item = res("f-1", expense_description="Material\tde oficina\nsegunda línea")
     lay = layout(("Proveedor", "field:supplier"), ("Concepto", "field:description"),
                  ("Total EUR", "computed:total_eur"))
     table = ex.build_table(config(), [item], lay, {})
     text = ex.to_tsv(table, header=True)
-    assert "\r\n" in text
-    assert "\n" not in text.replace("\r\n", "")
-    lines = text.rstrip("\r\n").split("\r\n")
-    assert lines[0] == "Proveedor\tConcepto\tTotal EUR"
-    assert len(lines) == 2
-    supplier, description, total = lines[1].split("\t")
+    assert text.endswith("\r\n")
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter="\t"))
+    assert rows[0] == ["Proveedor", "Concepto", "Total EUR"]
+    assert len(rows) == 2
+    supplier, description, total = rows[1]
     assert supplier == "Proveedor Ejemplo SL" and total == "2000,00"
-    assert "\t" not in description and "\n" not in description and "\r" not in description
-    assert re.fullmatch(r"Material de oficina\s?segunda línea", description.replace("  ", " "))
+    assert description == "Material\tde oficina\nsegunda línea"
     rows_only = ex.to_tsv(table, header=False)
-    assert rows_only.rstrip("\r\n").split("\r\n") == lines[1:]
+    assert rows_only.endswith("\r\n")
+    assert list(csv.reader(io.StringIO(rows_only, newline=""), delimiter="\t")) == rows[1:]
 
 
 def test_issue5_scenario_three_confirmed_one_split_plus_one_unconfirmed(ex):
@@ -973,7 +972,9 @@ def test_edited_download_requires_matching_layout_and_limits_cells(http):
     assert "Changed" in response.body.decode("utf-8-sig")
     changed = layout(("Supplier", "constant:Equal", "text"))
     assert http(f"/api/exports/download?project={slug}", payload | {"layout": changed}, method="POST").status == 400
-    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 10001]]}, method="POST").status == 400
+    longest = ok(http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32767]]}, method="POST"))
+    assert "a" * 32767 in longest.body.decode("utf-8-sig")
+    assert http(f"/api/exports/download?project={slug}", payload | {"rows": [["a" * 32768]]}, method="POST").status == 400
 
 
 def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
@@ -993,3 +994,41 @@ def test_export_detects_concurrent_layout_changes_and_allows_drafts(http):
         assert "changed elsewhere" in reply.json()["error"]
     new = dict(draft, id="new-draft")
     ok(http(f"/api/exports/rows?project={slug}", payload | {"layout": new, "saved_layout": None}, method="POST"))
+
+
+
+def test_export_has_one_main_navigation_destination():
+    html = (Path(__file__).resolve().parents[1] / 'app' / 'index.html').read_text()
+    assert 'data-tab="export"' in html
+    assert 'data-settings-sub="export"' not in html
+    assert html.index('id="panel-export-layouts"') < html.index('id="export-body"')
+
+
+def test_export_layout_response_from_previous_project_is_ignored(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is needed to exercise the export view")
+    app = Path(__file__).resolve().parents[1] / "app"
+    (tmp_path / "package.json").write_text('{"type":"module"}')
+    (tmp_path / "export-layouts.js").write_text((app / "export-layouts.js").read_text())
+    (tmp_path / "workspace.js").write_text('''
+export const state = {current: "first", tab: "export", exports: null};
+export const pending = [];
+export const api = (...args) => new Promise(resolve => pending.push(resolve));
+export const askConfirm = null, button = null, clipboardTable = null, clone = x => x,
+  confirmLeave = null, copyText = null, el = null, notify = null, projectUrl = null;
+''')
+    (tmp_path / "test.js").write_text('''
+globalThis.window = {addEventListener() {}};
+const {state, pending} = await import("./workspace.js");
+const {loadExports} = await import("./export-layouts.js");
+const loading = loadExports();
+state.current = "second";
+pending[0]({layouts: []}); pending[1]({invoice_types: []}); pending[2]([]);
+await loading;
+if (state.exports !== null) throw new Error("Previous project's exports were applied");
+''')
+    subprocess.run([node, str(tmp_path / "test.js")], check=True, capture_output=True, text=True)

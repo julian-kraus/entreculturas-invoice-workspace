@@ -1,5 +1,5 @@
 import {
-  api, askConfirm, button, clone, confirmLeave, copyText, el, notify, projectUrl, state
+  api, askConfirm, button, clipboardTable, clone, confirmLeave, copyText, el, notify, projectUrl, state
 } from "./workspace.js";
 
 const SORTS = [["budget_line,invoice_date", "Budget line, then invoice date"], ["invoice_date", "Invoice date"],
@@ -7,6 +7,18 @@ const SORTS = [["budget_line,invoice_date", "Budget line, then invoice date"], [
 const LOCALES = [["es", "Spanish: 1234,56"], ["en", "English: 1234.56"]];
 const FORMATS = [["", "Automatic"], ["text", "As read"], ["date", "Date 31/12/2025"], ["number", "Number 1234,56"],
   ["percent", "Percent"]];
+const EXPORT_TEXT = {
+  drafts: "Include unconfirmed invoices as drafts",
+  all: "All invoices",
+  pdf: "Download results PDF",
+  back: "Back to Export",
+  intro: "Choose the columns and format for your export.",
+  heading: "Export",
+  leftOutOne: "invoice left out",
+  leftOutMany: "invoices left out",
+};
+const CELL_LIMIT = 32767;
+const CELL_LIMIT_MESSAGE = "A cell can contain at most 32,767 characters.";
 let previewRequest = 0;
 let previewTimer = null;
 let editingLayout = false;
@@ -37,13 +49,14 @@ function sourceInfo(source) {
   return state.exports.sources.find(s => s.source === source) || { label: "Unknown", available: false };
 }
 
-const sheetVisible = () => state.tab === "settings" && state.settingsSub === "sheet";
+const sheetVisible = () => state.tab === "export";
 
 export async function loadExports({ keepView = false } = {}) {
   if (!keepView) editingLayout = false;
-  const [data, config, invoices] = await Promise.all([api("GET", "/api/exports"), api("GET", "/api/config"),
-    api("GET", "/api/invoices")]);
-  if (!sheetVisible()) return;
+  const project = state.current;
+  const [data, config, invoices] = await Promise.all([api("GET", "/api/exports", undefined, project), api("GET", "/api/config", undefined, project),
+    api("GET", "/api/invoices", undefined, project)]);
+  if (!sheetVisible() || state.current !== project) return;
   state.exports = data;
   state.exportTypes = config.invoice_types;
   state.invoices = invoices;
@@ -244,11 +257,11 @@ async function saveLayouts() {
 // ---------- selection ----------
 export function selectionBody() {
   const s = state.exportSelection;
-  if (s.mode === "ids") return { invoices: [...state.exportPick] };
+  if (s.mode === "ids") return { invoices: [...state.exportPick], include_drafts: !!s.includeDrafts };
   if (s.mode === "filter") {
-    return Object.fromEntries(Object.entries({ type_id: s.type, date_from: s.from, date_to: s.to }).filter(([, v]) => v));
+    return Object.fromEntries(Object.entries({ include_drafts: !!s.includeDrafts, type_id: s.type, date_from: s.from, date_to: s.to }).filter(([, v]) => v));
   }
-  return {};
+  return { include_drafts: !!s.includeDrafts };
 }
 
 function selectionQuery() {
@@ -278,15 +291,18 @@ function selectionBox() {
   const names = new Map(state.invoices.map(i => [i.id, i.file]));
   const picked = [...state.exportPick].filter(id => names.has(id));
   return el("fieldset", { class: "card" }, el("legend", { text: "Invoices" }),
-    radio("all", "All confirmed invoices"), radio("filter", "Filter"),
+    radio("all", EXPORT_TEXT.all), radio("filter", "Filter"),
     s.mode === "filter" ? el("div", { class: "grid2" }, el("label", {}, "Invoice type", type),
       date("from", "Invoice date from"), date("to", "Invoice date to")) : null,
     radio("ids", `Selected invoices (${picked.length})`),
     s.mode === "ids" ? el("div", {},
-      picked.length ? el("ul", { class: "small" }, picked.map(id => el("li", { text: names.get(id) })))
-        : el("p", { class: "small muted", text: "Tick invoices in the invoice list and choose Export selected." }),
-      picked.length ? button("Clear selection", () => { state.exportPick.clear(); renderExport(); focusMode("ids"); }) : null) : null,
-    el("p", { class: "small muted", text: "Only invoices with a confirmed review are exported." }));
+      state.invoices.map(invoice => el("label", { class: "radio" },
+        el("input", { type: "checkbox", checked: state.exportPick.has(invoice.id), onchange: event => {
+          if (event.target.checked) state.exportPick.add(invoice.id); else state.exportPick.delete(invoice.id);
+          renderExport();
+        } }), invoice.file))) : null,
+    el("label", { class: "radio" }, el("input", { type: "checkbox", checked: !!s.includeDrafts,
+      onchange: event => { s.includeDrafts = event.target.checked; renderExport(); } }), EXPORT_TEXT.drafts));
 }
 
 // ---------- preview and actions ----------
@@ -310,14 +326,6 @@ window.addEventListener("beforeunload", event => {
   } catch { /* Storage is unavailable. */ }
 });
 
-function clipboardTable(data, headings) {
-  const safe = value => {
-    const text = String(value).replace(/[\t\r\n]+/g, " ");
-    return /^[=+@]/.test(text) || (/^-/.test(text) && !/^-\d+(?:[.,]\d+)?%?$/.test(text)) ? `'${text}` : text;
-  };
-  return [...(headings ? [data.headers] : []), ...data.rows].map(row => row.map(safe).join("\t")).join("\r\n") + "\r\n";
-}
-
 function schedulePreview() {
   state.exportPreview = null;
   previewRequest++;
@@ -327,6 +335,7 @@ function schedulePreview() {
 }
 
 async function loadPreview() {
+  const project = state.current;
   const box = document.getElementById("export-preview");
   const status = document.getElementById("export-preview-status");
   const layout = current();
@@ -340,16 +349,16 @@ async function loadPreview() {
   }
   let data;
   try {
-    data = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() });
+    data = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() }, project);
   } catch (error) {
-    if (request === previewRequest) {
+    if (request === previewRequest && state.current === project) {
       box.replaceChildren();
       status.className = "small warning-text";
       status.textContent = error.message;
     }
     return;
   }
-  if (request !== previewRequest || !sheetVisible()) return;
+  if (request !== previewRequest || !sheetVisible() || state.current !== project) return;
   const key = rowsKey(layout);
   const draft = readRowsDraft(key);
   const original = clone(data.rows);
@@ -361,7 +370,7 @@ async function loadPreview() {
   if (compatible && draft) data.rows = draft.rows;
   state.exportPreview = data;
   setCopyEnabled(compatible);
-  const left = data.left_out ? ` · ${data.left_out} unconfirmed invoice${data.left_out === 1 ? "" : "s"} left out` : "";
+  const left = data.left_out ? ` · ${data.left_out} ${data.left_out === 1 ? EXPORT_TEXT.leftOutOne : EXPORT_TEXT.leftOutMany}` : "";
   const caption = `${data.row_count} row${data.row_count === 1 ? "" : "s"} from ${data.invoice_count} invoice${data.invoice_count === 1 ? "" : "s"}${left}`;
   status.className = "small muted";
   status.textContent = caption;
@@ -370,23 +379,25 @@ async function loadPreview() {
     el("p", { class: "small muted", text: compatible ? "Edit cells for this export. Invoice records are not changed. Edits are kept in this browser tab." : "The invoice data or layout changed since you edited this table. Reset the old edits to continue." }),
     !compatible ? button("Copy previous edits", () => copyText(clipboardTable(draft, true), "Previous table copied.")) : null,
     draft ? reset : null,
+    ...(data.left_out_invoices || []).map(item => el("p", { class: "small warning-text", text: `${item.filename}: ${item.reason}` })),
+    el("div", { id: "export-invoice-pdfs", class: "action-row" }),
     el("div", { class: "table-wrap" }, el("table", { class: "plain", "aria-labelledby": "export-preview-status" },
       el("thead", {}, el("tr", {}, data.headers.map(h => el("th", { scope: "col", text: h })))),
       el("tbody", {}, data.rows.map((row, i) => el("tr", {}, row.map((cell, j) => el("td", {},
-        el("input", { type: "text", value: cell, maxlength: "10000", disabled: !compatible, "aria-label": `${data.headers[j] || "Column " + (j + 1)}, row ${i + 1}`,
+        el("input", { type: "text", value: cell, maxlength: String(CELL_LIMIT), disabled: !compatible, "aria-label": `${data.headers[j] || "Column " + (j + 1)}, row ${i + 1}`,
           onbeforeinput: event => {
             const input = event.target;
-            if (event.data && input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length > 10000) {
+            if (event.data && input.value.length - (input.selectionEnd - input.selectionStart) + event.data.length > CELL_LIMIT) {
               event.preventDefault();
-              notify("A cell can contain at most 10,000 characters.", true);
+              notify(CELL_LIMIT_MESSAGE, true);
             }
           },
           onpaste: event => {
             const input = event.target;
             const text = event.clipboardData?.getData("text") || "";
-            if (input.value.length - (input.selectionEnd - input.selectionStart) + text.length > 10000) {
+            if (input.value.length - (input.selectionEnd - input.selectionStart) + text.length > CELL_LIMIT) {
               event.preventDefault();
-              notify("A cell can contain at most 10,000 characters. Shorten the pasted text and try again.", true);
+              notify(CELL_LIMIT_MESSAGE, true);
             }
           },
           oninput: event => {
@@ -402,6 +413,11 @@ async function loadPreview() {
             }
           } }))))))))
   ].filter(Boolean));
+  const pdfs = document.getElementById("export-invoice-pdfs");
+  for (const id of new Set(data.row_ids.map(row => row[0]))) {
+    const name = state.invoices.find(item => item.id === id)?.file || id;
+    pdfs.append(el("a", { class: "ghost-link", href: projectUrl(`/api/export/invoice-pdf/${encodeURIComponent(id)}`, project), text: `${EXPORT_TEXT.pdf}: ${name}` }));
+  }
 }
 
 async function download(path, body) {
@@ -428,15 +444,18 @@ function actions(layout) {
     if (!data) { notify("The preview is still being updated. Try again in a moment.", true); return; }
     if (!data.row_count) { notify("There are no rows to copy for this selection.", true); return; }
     try {
-      const fresh = await api("POST", "/api/exports/rows", { layout, saved_layout: savedLayout(layout), selection: selectionBody() });
-      if (state.exportPreview !== data) return;
-      if (JSON.stringify(fresh.layout_signature) !== JSON.stringify(data.layout_signature) ||
-          JSON.stringify(fresh.row_ids) !== JSON.stringify(data.row_ids) ||
-          JSON.stringify(fresh.rows) !== JSON.stringify(data.original)) {
-        notify("The invoice data or layout changed. Refresh the table and review your previous edits before copying.", true);
-        return;
+      const project = state.current;
+      const response = await fetch(projectUrl("/api/exports/download", project), { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ layout, saved_layout: savedLayout(layout),
+          selection: selectionBody(), format: key, original: data.original, rows: data.rows,
+          row_ids: data.row_ids, layout_signature: data.layout_signature }) });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || `Download failed (${response.status})`);
       }
-      copyText(clipboardTable(data, key === "tsv"), message);
+      const text = await response.text();
+      if (state.exportPreview !== data || state.current !== project) return;
+      copyText(text, message);
     } catch (error) { notify(`Could not check the current invoice data. Your edits are still in this tab. ${error.message}`, true); }
   };
   const copyButton = (text, key, message, style = "ghost") => el("button", { type: "button", class: style,
@@ -455,6 +474,7 @@ function actions(layout) {
 }
 
 export function renderExport() {
+  try { sessionStorage.setItem(`export-selection:${state.current}`, JSON.stringify({ selection: state.exportSelection, ids: [...state.exportPick] })); } catch { /* Storage is unavailable. */ }
   const panel = document.getElementById("panel-export-layouts");
   if (!state.exports) return;
   const layout = current();
@@ -473,12 +493,12 @@ export function renderExport() {
     }
     document.getElementById("export-layouts-title")?.focus();
   };
-  panel.replaceChildren(
-    el("div", { class: "section-head" }, el("button", { type: "button", class: "ghost back-button", text: "←",
-      "aria-label": editingLayout ? "Back to funder sheet" : "Back to Export",
-      title: editingLayout ? "Back to funder sheet" : "Back to Export", onclick: back }),
-      el("div", {}, el("h3", { id: "export-layouts-title", tabindex: "-1", text: editingLayout ? "Edit layout" : "Funder sheet" }),
-      el("p", { class: "muted", text: editingLayout ? "Choose the columns and format for your funder's sheet." : "Choose invoices, then copy or download the table for your funder." }))),
+  panel.replaceChildren(...[
+    editingLayout ? el("div", { class: "section-head" }, el("button", { type: "button", class: "ghost back-button", text: "←",
+      "aria-label": EXPORT_TEXT.back,
+      title: EXPORT_TEXT.back, onclick: back }),
+      el("div", {}, el("h3", { id: "export-layouts-title", tabindex: "-1", text: editingLayout ? "Edit layout" : EXPORT_TEXT.heading }),
+      el("p", { class: "muted", text: EXPORT_TEXT.intro }))) : null,
     picker(),
     ...(editingLayout ? [layout ? layoutOptions(layout) : null, layout ? columnsEditor(layout) : null, saveBar()] : [
       selectionBox(),
@@ -486,6 +506,6 @@ export function renderExport() {
         el("p", { id: "export-preview-status", class: "small muted", role: "status", "aria-live": "polite",
           text: "Loading the preview…" }),
         el("div", { id: "export-preview" })) : null,
-    ]));
+    ])].filter(Boolean));
   if (layout && !editingLayout) schedulePreview();
 }

@@ -44,7 +44,7 @@ from common import (  # noqa: E402
 )
 from export import (  # noqa: E402
     apply_export_edits, available_sources, export_table, find_layout, layout_file, layouts_path, load_layouts, make_selection, preview,
-    read_layout_file, save_layouts, to_csv, to_xlsx, validate_layout,
+    read_layout_file, save_layouts, spreadsheet_row, to_csv, to_tsv, to_xlsx, validate_layout,
 )
 from expenses import (  # noqa: E402
     DEFAULT_EXPORT_KEYS, EXPORT_KEYS, STANDARD_FIELDS, normalize_project, switched_off, validate_fields,
@@ -308,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         """The saved layout and the invoice selection named in the address."""
         layout = find_layout(slug, self.query_value("layout") or "")
         selection = make_selection(self.query_value("invoices"), self.query_value("type"),
-                                   self.query_value("from"), self.query_value("to"))
+                                   self.query_value("from"), self.query_value("to"), self.query_value("include_drafts"))
         return layout, selection
 
     def read_body(self) -> dict:
@@ -396,7 +396,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"settings": load_settings(), "claude_models": list(CLAUDE_MODELS),
                                    "efforts": list(EFFORTS)})
         invoice_export = "/api/export/invoice/"
-        slug = self.scoped_project(required=path.startswith(invoice_export) or path in {
+        invoice_pdf_export = "/api/export/invoice-pdf/"
+        slug = self.scoped_project(required=path.startswith((invoice_export, invoice_pdf_export)) or path in {
             "/api/rule-detection/status", "/api/delete/impact", "/api/export/feedback",
             "/api/export/feedback.json", "/api/feedback/summary"})
         if path == "/api/rule-detection/status":
@@ -440,6 +441,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"changes": pending_proposals(slug), "rules": rules})
         if path == "/api/export/feedback":
             return self.send_json(feedback_summary(slug))
+        if path.startswith(invoice_pdf_export) or (path.startswith(invoice_export) and path.endswith("/pdf")):
+            from marks import draw
+            invoice_path = (path.removeprefix(invoice_pdf_export) if path.startswith(invoice_pdf_export)
+                            else path.removeprefix(invoice_export).removesuffix("/pdf"))
+            invoice_id = check_id(invoice_path, "invoice")
+            # A private folder per request: concurrent downloads must not share one file.
+            with tempfile.TemporaryDirectory(prefix="invoice-pdf-") as folder:
+                rendered = draw(slug, invoice_id, save_pages=False, out_dir=Path(folder))
+                return self.send_file(ROOT / rendered["pdf"], download=True)
         if path.startswith(invoice_export):
             invoice_id = check_id(path.removeprefix(invoice_export), "invoice")
             detail = result_store.detail_state(slug, invoice_id)
@@ -450,7 +460,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({
                 "marked_pdf_url": file_url(target, slug, download=True) if has_marked_pdf else None,
                 "confirmed_row": detail["confirmed_row"],
-                "register_row": register_row(result, load_config(slug)) if detail["confirmed_row"] is not None else None,
+                "confirmed_row_tsv": spreadsheet_row(detail["confirmed_row"]) if detail["confirmed_row"] is not None else None,
+                "register_row": spreadsheet_row(register_row(result, load_config(slug))) if detail["confirmed_row"] is not None else None,
                 "results": invoice_results(slug, invoice_id, result) if result else None,
             })
         if path == "/api/export/rules.zip":
@@ -487,10 +498,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(preview(export_table(slug, layout, selection)))
         if path == "/api/exports/download":
             kind = self.query_value("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             layout, selection = self.export_request(slug)
             table = export_table(slug, layout, selection)
+            if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             if kind == "xlsx":
                 self.send_bytes(to_xlsx(table, layout["name"]),
@@ -498,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_bytes(to_csv(table), "text/csv; charset=utf-8", name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind, "rows": len(table["rows"]),
-                                                     "invoices": table["invoices"]})
+                                                     "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/layout-file":
             layout = find_layout(slug, self.query_value("layout") or "")
@@ -563,22 +579,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/exports/rows":
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = preview(export_table(slug, layout, body.get("selection") or {}))
+                table = preview(export_table(slug, layout, body.get("selection", {})))
             return self.send_json(table)
         if path == "/api/exports/download":
             kind = body.get("format")
-            if kind not in ("xlsx", "csv"):
+            if kind not in ("xlsx", "csv", "tsv", "tsv_rows_only"):
                 raise WorkspaceError("Choose Excel or CSV.")
             with SETUP_WRITE_LOCK, review_lock(slug):
                 layout = checked_export_layout(slug, body)
-                table = export_table(slug, layout, body.get("selection") or {})
+                table = export_table(slug, layout, body.get("selection", {}))
                 apply_export_edits(table, body.get("original"), body.get("rows"), body.get("row_ids"), body.get("layout_signature"))
+            if kind in ("tsv", "tsv_rows_only"):
+                log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
+                    "rows": len(table["rows"]), "invoices": table["invoices"], "include_drafts": table["include_drafts"]})
+                return self.send_bytes(to_tsv(table, header=kind == "tsv").encode("utf-8"),
+                                       "text/tab-separated-values; charset=utf-8", "export.tsv")
             name = f"{slugify(layout['name'])}-{now_iso()[:10].replace('-', '')}.{kind}"
             data = to_xlsx(table, layout["name"]) if kind == "xlsx" else to_csv(table)
             mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if kind == "xlsx" else "text/csv; charset=utf-8"
             self.send_bytes(data, mime, name)
             log(slug, "staff", "export downloaded", {"layout": layout["id"], "format": kind,
-                                                       "rows": len(table["rows"]), "invoices": table["invoices"]})
+                                                       "rows": len(table["rows"]), "invoices": table["invoices"],
+                                                       "include_drafts": table["include_drafts"]})
             return None
         if path == "/api/exports/import":
             return self.send_json(read_layout_file(body.get("file"), load_layouts(slug), load_config(slug)))
