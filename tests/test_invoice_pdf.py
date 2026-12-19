@@ -81,3 +81,44 @@ def test_invoice_pdf_nested_export_route(http):
     response = http(f"/api/export/invoice/missing/pdf?project={slug}")
     assert response.status == 400
     assert "no result" in response.json()["error"].lower()
+
+
+def test_overlapping_pdf_downloads_are_complete(http, monkeypatch):
+    """Hold the first response between rendering and reading until a second render has finished."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import marks
+    import server
+    slug = bare_project()
+    add_invoice(slug, "pdf-one", confirm=False)
+    real_draw, real_send = marks.draw, server.Handler.send_file
+    renders, second_rendered, first_sending = [], threading.Event(), threading.Event()
+
+    def draw(*args, **kwargs):
+        result = real_draw(*args, **kwargs)
+        renders.append(result["pdf"])
+        if len(renders) == 2:
+            second_rendered.set()
+        return result
+
+    def send_file(self, path, download=False):
+        if download and not first_sending.is_set():
+            first_sending.set()
+            second_rendered.wait(2)  # a second render may only finish here if requests really overlap
+        return real_send(self, path, download)
+
+    monkeypatch.setattr(marks, "draw", draw)
+    monkeypatch.setattr(server.Handler, "send_file", send_file)
+    url = f"/api/export/invoice-pdf/pdf-one?project={slug}"
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(http, url)
+        assert first_sending.wait(10)
+        responses = [first.result(), pool.submit(http, url).result()]
+    for response in responses:
+        assert response.status == 200
+        assert len(response.body) == int(response.headers["Content-Length"])
+        doc = pdfium.PdfDocument(response.body)
+        text = " ".join(page.get_textpage().get_text_range() for page in doc)
+        assert "pdf-one" in text and "Draft" in text
+        assert len(doc) >= 2
+        assert list(doc[len(doc) - 1].get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE]))
